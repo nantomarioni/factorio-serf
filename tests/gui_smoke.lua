@@ -43,6 +43,7 @@ local function new_element(spec, parent, root)
   return setmetatable(e, Element)
 end
 Element.__index = function(e, k)
+  if not rawget(e, "valid") then error("LuaGuiElement API call when LuaGuiElement was invalid.", 2) end
   -- methods are called with a dot in Factorio (e.add{...}, e.destroy()); a colon works too
   if Element[k] then return function(a, b) if a == e then return Element[k](e, b) end return Element[k](e, a) end end
   local named = rawget(e, "_named")
@@ -66,17 +67,23 @@ function Element.add(e, spec)
   if spec.name then e._named[spec.name] = c end
   return c
 end
+-- A destroyed element and everything in it: as in Factorio, only .valid can still be read.
+local function invalidate(e)
+  for _, c in ipairs(e.children) do invalidate(c) end
+  for k in pairs(e) do rawset(e, k, nil) end
+  rawset(e, "valid", false)
+end
 function Element.clear(e)
-  for _, c in ipairs(e.children) do c.valid = false end
+  for _, c in ipairs(e.children) do invalidate(c) end
   e.children, e._named = {}, {}
 end
 function Element.destroy(e)
-  e.valid = false
   local p = e.parent
   if p then
     for i, c in ipairs(p.children) do if c == e then table.remove(p.children, i) break end end
     if e.name then p._named[e.name] = nil end
   end
+  invalidate(e)
 end
 local function root(is_screen)
   local r = setmetatable({ type = "flow", valid = true, children = {}, _named = {}, is_screen = is_screen,
