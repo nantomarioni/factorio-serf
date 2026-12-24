@@ -70,7 +70,7 @@ local function pick_serf(p, arg, away)
   table.sort(names)
   for _, name in ipairs(names) do
     local a = storage.agents[name]
-    if (a.away == true) == away then
+    if (a.away == true or agents.lost(a)) == away then
       if a.owner == p.name then mine = mine or a elseif not a.owner then open = open or a end
     end
   end
@@ -92,6 +92,21 @@ local function serf_join(p, a)
   game.print("[serf] " .. a.name .. " joined the game.")
 end
 
+-- To the player from wherever it is (or was, if its character is gone), in one go.
+local function serf_rejoin(p, arg)
+  local a = pick_serf(p, arg, false) or pick_serf(p, arg, true)
+  if not a then return p.print("[serf] " .. (arg and ("No serf called " .. arg) or "No serf to call") .. ".") end
+  if a.owner and a.owner ~= p.name and not p.admin then return p.print("[serf] " .. a.name .. " isn't yours.") end
+  jobs.cancel(a, "called back by " .. p.name)
+  agents.leave(a)
+  agents.join(a, p)
+  game.print("[serf] " .. a.name .. " rejoined next to " .. p.name .. ".")
+end
+
+script.on_event(defines.events.on_player_created, function()
+  if #game.players == 1 then agents.start_with_player() end
+end)
+
 -- A test copy of someone's world (jev/peace.py marks it when it removes the biters): say so to everyone who joins, so
 -- nobody saves it over their real game (it happened: a client's local save of the test server replaced theirs).
 script.on_event(defines.events.on_player_joined_game, function(e)
@@ -110,8 +125,8 @@ script.on_event(defines.events.on_console_chat, function(e)
   local nm, verb = (e.message or ""):match("^%s*@([%w_%-]+)[%s,:]+(%a+)[%s%.!]*$")
   local a = nm and (storage.agents[nm] or storage.agents[nm:lower()])
   verb = verb and verb:lower()
-  if a and (verb == "leave" or verb == "join") then
-    if verb == "leave" then serf_leave(p, a) else serf_join(p, a) end
+  if a and (verb == "leave" or verb == "join" or verb == "rejoin") then
+    if verb == "leave" then serf_leave(p, a) elseif verb == "join" then serf_join(p, a) else serf_rejoin(p, a.name) end
     return  -- a command, not an order for it
   end
   link.push("chat", { tick = game.tick, player = p.name, message = e.message, position = util.xy(p.position) })
@@ -1150,6 +1165,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
     if a then serf_leave(p, a) else p.print("[serf] " .. why) end
     return
   end
+  if sub == "rejoin" then return serf_rejoin(p, arg) end
   if sub == "join" and pick_serf(p, arg, true) then
     return serf_join(p, (pick_serf(p, arg, true)))
   end
@@ -1218,6 +1234,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
   else
     p.print("[serf] /serf add [name]: bring in a helper (runs on your computer with your Claude login).\n"
       .. "  /serf leave [name]: it leaves the game, keeping its items.  /serf join [name]: it comes back next to you.\n"
+      .. "  /serf rejoin [name]: it drops what it's doing and comes next to you, from anywhere.\n"
       .. "  /serf learn [name]: teach it the blueprint or book you're holding (or click Teach serf in the toolbar).\n"
       .. "  /serf remove [name]: send yours away (you get its items).  /serf list: who's here.\n"
       .. "  /serf tasks (or Ctrl+Shift+J): what your serf is doing, its plan's steps and its queue.\n"

@@ -1,4 +1,13 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.4.102
+Date: 2026-12-24
+  Features:
+    - /serf rejoin [name] (or "@serf rejoin"): the serf drops what it's doing and comes next to you, from anywhere.
+    - With Any Planet Start, the server's serf starts on the same planet as the first player.
+  Bugfixes:
+    - A serf whose character was deleted with its surface (Any Planet Start clears Nauvis) can come back with /serf join.
+    - /serf join while looking at another planet in the map view brings the serf to where you stand.
+---------------------------------------------------------------------------------------------------
 Version: 0.4.101
 Date: 2026-12-24
   Bugfixes:

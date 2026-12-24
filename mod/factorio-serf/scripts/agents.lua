@@ -34,6 +34,19 @@ function agents.alive(a)
   return a.char and a.char.valid
 end
 
+-- Its character was deleted without dying (its surface was cleared), so no respawn is coming.
+function agents.lost(a)
+  return not (agents.alive(a) or a.away or a.dead_until)
+end
+
+-- Where a new game starts: Nauvis, or the planet the any-planet-start mod chose. That planet has no surface until
+-- the first player is in, so before that this is Nauvis too.
+function agents.home()
+  local aps = remote.interfaces.APS
+  local planet = aps and aps.get_planet and remote.call("APS", "get_planet")
+  return planet and game.surfaces[planet] or game.surfaces.nauvis
+end
+
 function agents.event(ev)
   ev.tick = game.tick
   link.push("event", ev)
@@ -86,6 +99,15 @@ local function create_char(a, surface, near)
   return char
 end
 
+-- Same kit freeplay gives a new player.
+local function give_kit(a)
+  for name, n in pairs { ["iron-plate"] = 8, ["wood"] = 1, ["burner-mining-drill"] = 1, ["stone-furnace"] = 1,
+    ["pistol"] = 1, ["firearm-magazine"] = 10 } do
+    a.char.insert { name = name, count = n }
+  end
+  a.kit_given = true
+end
+
 function agents.spawn(args)
   local name = args.name
   if not name or name == "" then error("spawn needs a name") end
@@ -109,7 +131,7 @@ function agents.spawn(args)
     }
     storage.agents[name] = a
   end
-  local surface = game.surfaces[args.surface or "nauvis"] or game.surfaces.nauvis
+  local surface = game.surfaces[args.surface or ""] or agents.home()
   local near = util.pos(args.position)
   if not near and args.near_player then
     local p = util.find_player(args.near_player)
@@ -119,13 +141,7 @@ function agents.spawn(args)
   a.owner = args.owner or a.owner
   local fresh = not a.kit_given
   create_char(a, surface, near or default_spawn(surface))
-  if fresh and args.starter_kit ~= false then
-    -- Same kit freeplay gives a new player.
-    for name, n in pairs { ["iron-plate"] = 8, ["wood"] = 1, ["burner-mining-drill"] = 1, ["stone-furnace"] = 1,
-      ["pistol"] = 1, ["firearm-magazine"] = 10 } do
-      a.char.insert { name = name, count = n }
-    end
-  end
+  if fresh and args.starter_kit ~= false then give_kit(a) end
   a.kit_given = true
   a.dead_until = nil
   agents.event { type = "spawned", agent = name, position = util.xy(a.char.position) }
@@ -190,6 +206,7 @@ end
 
 function agents.leave(a)
   if a.away then return end
+  if agents.lost(a) then a.left_from = { surface = agents.home().name } end
   if agents.alive(a) then
     local c = a.char
     pcall(function()  -- hand-crafting in progress gives its ingredients back
@@ -216,10 +233,10 @@ function agents.join(a, player)
   if not a.away and agents.alive(a) then return end
   local surface, near
   if player and player.valid and player.connected and player.character then
-    surface, near = player.surface, player.position
+    surface, near = player.physical_surface, player.physical_position  -- not what they look at in the map view
   else
     local lf = a.left_from or {}
-    surface = game.surfaces[lf.surface or a.surface or "nauvis"] or game.surfaces.nauvis
+    surface = game.surfaces[lf.surface or a.surface or ""] or agents.home()
     near = util.pos(lf.position) or default_spawn(surface)
   end
   local c = create_char(a, surface, near)
@@ -236,6 +253,21 @@ function agents.planets()
   end
   table.sort(out)
   return out
+end
+
+-- The first player just started the game. With any-planet-start that's on another planet, and it wipes Nauvis, where
+-- the server's serfs were waiting: they start over there too, with the kit the wipe took from them if it did.
+function agents.start_with_player()
+  local home = agents.home()
+  for _, a in pairs(storage.agents) do
+    if not a.away and a.surface ~= home.name then
+      local wiped = agents.lost(a)
+      agents.leave(a)
+      a.left_from = { surface = home.name }
+      agents.join(a)
+      if wiped then give_kit(a) end
+    end
+  end
 end
 
 -- Planet hop: to another planet's spawn, as a teammate who'd otherwise need a rocket and a platform ride. Only
