@@ -2022,6 +2022,24 @@ def test_advisor_questions():
     check("advisor: a long answer fits the mod's window", len(for_window("word " * 3000)[0]) < 6000)
 
 
+def test_advisor_chats():
+    from jev.advisor import for_chat, for_window, looking_words, recap
+    raw = "**Dry**: [item=bioflux] bioflux at [gps=-4.6,12] and [gps=7,8,nauvis], [gps=-4.6,12]"
+    t, places = for_chat(raw, "gleba")
+    check("chat: icons and bold stay, places become buttons with their planet", t == "[font=default-bold]Dry[/font]: "
+          "[item=bioflux] bioflux at (-5, 12) and (7, 8), (-5, 12)" and places == [
+              {"x": -5, "y": 12, "surface": "gleba"}, {"x": 7, "y": 8, "surface": "nauvis"}], (t, places))
+    check("chat: the plain window gets no icon tags", for_window(raw)[0].startswith("Dry: bioflux at (-5, 12)"),
+          for_window(raw)[0])
+    check("chat: a long answer fits in bytes, not characters", len(for_chat("ñandú " * 3000, "x")[0].encode()) < 6000)
+    r = recap([{"who": "you", "text": "why?"}, {"who": "error", "text": "broke"}, {"who": "serf", "text": "no fuel"}])
+    check("chat: a new session gets the earlier messages, not the errors", "Player: why?" in r and "You: no fuel" in r
+          and "broke" not in r and recap([]) == "", r)
+    check("chat: progress words survive odd arguments", looking_words("look", {"x": "a"}) == "looking around"
+          and looking_words("look", {"x": 1.2, "y": 3}) == "looking around 1, 3"
+          and looking_words("machines", {"name": "stone-furnace"}) == "checking every stone furnace")
+
+
 def test_gamestate():
     from jev import gamestate as gs
     c = gs.code("return A.name", {"name": "a'..error('x')..'\\\n]]"})

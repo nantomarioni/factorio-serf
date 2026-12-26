@@ -69,8 +69,13 @@ few chat lines only you see). Ctrl+Shift+J shows what it's doing and what's queu
 On a server you run (`--rcon`), questions are answered from **your own game**: `@serf ask why does my fruit line keep
 jamming?`, `@serf ask what should I research next?`. An advisor (`jev/advisor.py`) gets the state of your base and
 looks closer with read-only tools (machines and what they lack, freshness, storage, flows over 1 minute to 10 hours,
-recipes with your mods), next to whatever the serf is building. The answer opens in the window, its places as map
-links in chat. `ask` makes sure a line is read as a question; most questions work without it, and follow-ups do too.
+recipes with your mods), next to whatever the serf is building. `ask` makes sure a line is read as a question; most
+questions work without it.
+
+With mod 0.5.0 this is a **chat window** (Ctrl+Shift+K, the toolbar button, the panel's Ask button or `/serf chat`):
+type in it, follow up, start a new chat for another topic and go back to older ones. Each chat has its own context and
+is kept in the save, each player has their own, and the places in an answer are buttons that open the map there.
+`@serf ask` goes on in the last chat, or starts one after 20 quiet minutes. It only looks: orders go in the game's chat.
 
 With a Todo List that has the serf's interface (the Todo-List mod plus the patch in `bench/live_mods/`, not yet in the
 released mod), tasks assigned to the serf become its orders, and `@serf put the oil outpost on the todo list` adds one

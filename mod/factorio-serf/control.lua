@@ -8,6 +8,7 @@ local jobs = require("scripts.jobs")
 local observe = require("scripts.observe")
 local scan = require("scripts.scan")
 local panel = require("scripts.panel")
+local chat = require("scripts.chat")
 local triggers = require("scripts.triggers")
 local marks = require("scripts.marks")
 local late = require("scripts.late")
@@ -28,7 +29,10 @@ script.on_event(defines.events.on_tick, function()
   end
   link.udp_tick()
   jobs.tick()
-  if game.tick % 30 == 0 then panel.refresh() end
+  if game.tick % 30 == 0 then
+    panel.refresh()
+    chat.refresh()
+  end
   if game.tick % 60 == 0 then
     agents.respawn_tick()
     movement.gc()
@@ -171,6 +175,9 @@ API.note = function(req, ctx)
   panel.show_note(p, tostring(req.title or "serf"):sub(1, 80), tostring(req.text or ""):sub(1, 6000))
   return {}
 end
+
+-- The chat window (scripts/chat.lua). Over UDP: only the app's own player.
+API.chat_ask, API.chat_get, API.chat_status, API.chat_reply = chat.api_ask, chat.api_get, chat.api_status, chat.api_reply
 
 API.spawn = function(req)
   local a = agents.spawn(req)
@@ -946,7 +953,7 @@ end
 
 -- Dev helper: run Lua in mod context (RCON only). Returns whatever the chunk returns.
 API.eval = function(req)
-  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util }, { __index = _G }))
+  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel }, { __index = _G }))
   if not fn then error(err) end
   return { result = fn() }
 end
@@ -1149,10 +1156,16 @@ end
 
 script.on_event(defines.events.on_lua_shortcut, function(e)
   if e.prototype_name == "factorio-serf-teach" then teach(game.get_player(e.player_index)) end
+  if e.prototype_name == "factorio-serf-chat" then chat.toggle(game.get_player(e.player_index)) end
 end)
+script.on_event("factorio-serf-chat", function(e) chat.toggle(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-teach", function(e) teach(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-tasks", function(e) panel.toggle_tasks(game.get_player(e.player_index)) end)
-script.on_event(defines.events.on_gui_click, panel.on_click)
+script.on_event(defines.events.on_gui_click, function(e)
+  chat.on_click(e)
+  panel.on_click(e)  -- (checks the element is still there: a click may have closed its window)
+end)
+script.on_event(defines.events.on_gui_confirmed, chat.on_confirmed)
 
 commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf remove [name], /serf learn [name], /serf list", function(cmd)
   local p = cmd.player_index and game.get_player(cmd.player_index)
@@ -1221,6 +1234,8 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
       dismiss(name, p)
       game.print("[serf] " .. name .. " left (dismissed by " .. p.name .. ").")
     end
+  elseif sub == "chat" then
+    chat.toggle(p)
   elseif sub == "tasks" then
     panel.toggle_tasks(p)
   elseif sub == "list" then
@@ -1238,6 +1253,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
       .. "  /serf learn [name]: teach it the blueprint or book you're holding (or click Teach serf in the toolbar).\n"
       .. "  /serf remove [name]: send yours away (you get its items).  /serf list: who's here.\n"
       .. "  /serf tasks (or Ctrl+Shift+J): what your serf is doing, its plan's steps and its queue.\n"
+      .. "  /serf chat (or Ctrl+Shift+K): ask about your game, in a window.\n"
       .. "  Talk to it in chat: @serf build more iron smelting")
   end
 end)

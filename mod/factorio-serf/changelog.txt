@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.5.0
+Date: 2026-12-26
+  Features:
+    - A chat window to ask about your own game: Ctrl+Shift+K, the toolbar button, the panel's Ask button or /serf chat. Several chats side by side, each with its own context, kept in the save; it shows what the serf is checking, and places in an answer open the map.
+    - "@serf ask ..." opens the same window.
+---------------------------------------------------------------------------------------------------
 Version: 0.4.102
 Date: 2026-12-24
   Features:

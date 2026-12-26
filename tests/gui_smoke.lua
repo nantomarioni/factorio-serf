@@ -168,9 +168,9 @@ storage.agents = { serf = serf(FULL) }
 run("panel: the Tasks button and the window's Close button toggle it", function()
   panel.refresh()
   local f = player.gui.left.factorio_serf_panel
-  assert(f and f.factorio_serf_tasks_open, "no Tasks button on the panel")
+  assert(f and f.buttons.factorio_serf_tasks_open, "no Tasks button on the panel")
   if player.gui.screen.factorio_serf_tasks then panel.toggle_tasks(player) end
-  panel.on_click({ element = f.factorio_serf_tasks_open, player_index = 1 })
+  panel.on_click({ element = f.buttons.factorio_serf_tasks_open, player_index = 1 })
   local w = player.gui.screen.factorio_serf_tasks
   assert(w, "the Tasks button didn't open the window")
   local close
@@ -180,11 +180,11 @@ run("panel: the Tasks button and the window's Close button toggle it", function(
   panel.on_click({ element = close, player_index = 1 })
   assert(not player.gui.screen.factorio_serf_tasks, "Close didn't close it")
 end)
-run("panel: a panel from before the Tasks button is replaced", function()
+run("panel: a panel from before the Ask button is replaced", function()
   if player.gui.left.factorio_serf_panel then player.gui.left.factorio_serf_panel.destroy() end
-  player.gui.left:add { type = "frame", name = "factorio_serf_panel" }  -- the old shape: no body flow
+  player.gui.left:add { type = "frame", name = "factorio_serf_panel" }  -- the old shape: no buttons row
   panel.refresh()
-  assert(player.gui.left.factorio_serf_panel.body, "old panel not rebuilt")
+  assert(player.gui.left.factorio_serf_panel.buttons, "old panel not rebuilt")
 end)
 storage.agents = { serf = serf(FULL, { away = true }) }
 run("panel: an away serf shows nothing", function()

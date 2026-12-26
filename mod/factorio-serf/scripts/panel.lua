@@ -112,17 +112,22 @@ end
 function panel.draw_left(p, cards, brand)
   do
     local on = #cards > 0
-    if p.is_shortcut_available("factorio-serf-teach") ~= on then p.set_shortcut_available("factorio-serf-teach", on) end
+    for _, s in ipairs { "factorio-serf-teach", "factorio-serf-chat" } do
+      if p.is_shortcut_available(s) ~= on then p.set_shortcut_available(s, on) end
+    end
     local f = p.gui.left[NAME]
     if #cards == 0 or storage.panel_hidden[p.index] then
       if f then f.destroy() end
     else
-      if f and not f.body then f.destroy() f = nil end  -- a panel from before the Tasks button
+      if f and not f.buttons then f.destroy() f = nil end  -- a panel from before the Ask button
       if not f then
         f = p.gui.left.add { type = "frame", name = NAME, caption = brand.title, direction = "vertical" }
         f.style.maximal_width = 440
         f.add { type = "flow", name = "body", direction = "vertical" }
-        f.add { type = "button", name = TASKS .. "_open", caption = "Tasks (Ctrl+Shift+J)",
+        local row = f.add { type = "flow", name = "buttons", direction = "horizontal" }
+        row.add { type = "button", caption = "Ask (Ctrl+Shift+K)", tags = { serf_chat = "toggle" },
+          tooltip = "A chat about your game: it looks at your factory and answers" }
+        row.add { type = "button", name = TASKS .. "_open", caption = "Tasks (Ctrl+Shift+J)",
           tooltip = "What your serf is doing: its plan's steps and its queue" }
       end
       f.caption = brand.title

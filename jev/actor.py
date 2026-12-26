@@ -28,7 +28,7 @@ from .fastpaths import FastPaths
 from .game import Game
 from .lint import lint, plan_points
 from .steps import Runner, describe, parse_missing, plan_needs, resolve_refs, step_end
-from .advisor import Advisor, asked, for_window
+from .advisor import Advisor, asked, for_chat, for_window
 from .chat_reader import ChatDecision, ChatReader, ChatReaderError
 from .thinker import Request, Thinker
 from .quick_reader import QuickReader
@@ -285,24 +285,44 @@ class Actor(FastPaths):
         for line in out[:4]:
             await self.reply_to(speaker, line)
 
-    def _advise(self, speaker: str, question: str) -> None:
-        """Look into a question on the side: chat, orders and builds go on meanwhile."""
-        t = asyncio.create_task(self._advice_for(speaker, question))
+    def _advise(self, speaker: str, question: str, chat: str = "") -> None:
+        """Look into a question on the side: chat, orders and builds go on meanwhile. `chat`: the conversation in the
+        chat window it was typed in; a question from the game's chat has none yet."""
+        t = asyncio.create_task(self._advice_for(speaker, question, chat))
         self._advice.add(t)
         t.add_done_callback(self._advice.discard)
 
-    async def _advice_for(self, speaker: str, question: str) -> None:
-        await self.reply_to(speaker, "looking at your game, the answer opens in a window")
+    async def _advice_for(self, speaker: str, question: str, chat: str = "") -> None:
+        if not chat and getattr(self, "mod_version", (0,)) >= (0, 5, 0):
+            try:
+                chat = (await self.g.call("chat_ask", player=speaker, text=question))["chat"]
+            except Exception as e:  # noqa: BLE001  (the player left)
+                self.log({"kind": "error", "where": "chat window", "error": repr(e)[:200]})
+        if not chat:
+            await self.reply_to(speaker, "looking at your game, the answer opens in a window")
+
+        async def history() -> list[dict]:
+            m = (await self.g.call("chat_get", player=speaker, chat=chat)).get("messages") or []
+            return m[:-1] if m and m[-1].get("who") == "you" else m  # (the last one is this question)
+
+        async def looking(words: str) -> None:
+            await self.g.call("chat_status", player=speaker, chat=chat, text=words)
+
         try:
             doing = "" if self.g.away else (self._orders_words() + self._plan_words())[:2000]
-            raw = await self.advisor.answer(speaker, question, doing)
+            raw = await self.advisor.answer(speaker, question, doing, chat, history if chat else None,
+                                            looking if chat else None)
         except Exception as e:  # noqa: BLE001
             self.log({"kind": "error", "where": "advisor", "error": str(e)[:300]})
-            await self.reply_to(speaker, f"couldn't answer that: {str(e)[:150]}")
+            await self._answered(speaker, chat, f"couldn't answer that: {str(e)[:150]}", error=True)
+            return
+        self.log({"kind": "advice", "speaker": speaker, "chat": chat, "q": question, "a": raw})
+        self._heard(self.name, f"(answered {speaker} in a window) {for_window(raw)[0][:300]}")
+        if chat:
+            text, places = for_chat(raw, self.advisor.planet)
+            await self._answered(speaker, chat, text, places)
             return
         text, places = for_window(raw)
-        self.log({"kind": "advice", "speaker": speaker, "q": question, "a": raw})
-        self._heard(self.name, f"(answered {speaker} in a window) {text[:300]}")
         try:
             await self.g.call("note", player=speaker, title=f"{self.name}: {short_text(question, 50)}", text=text)
         except Exception as e:  # noqa: BLE001  (a mod before 0.4.1, or the player left)
@@ -311,6 +331,25 @@ class Actor(FastPaths):
                 await self.reply_to(speaker, line[:290])
         if places:
             await self.reply_to(speaker, "on the map: " + " ".join(places))
+
+    async def _answered(self, speaker: str, chat: str, text: str, places: list | None = None, error: bool = False) -> None:
+        """Into the chat window; without one (an older mod, or the chat is gone after loading a save), a line of chat."""
+        if chat:
+            try:
+                await self.g.call("chat_reply", player=speaker, chat=chat, text=text, places=places or [], error=error)
+                return
+            except Exception as e:  # noqa: BLE001
+                self.log({"kind": "error", "where": "chat window", "error": repr(e)[:200]})
+        await self.reply_to(speaker, text[:290])
+
+    async def _asked_in_window(self, ev: dict) -> None:
+        speaker, q, chat = str(ev.get("player") or ""), str(ev.get("text") or ""), str(ev.get("chat") or "")
+        if not getattr(self, "advisor", None):
+            await self._answered(speaker, chat, "this serf runs on your own computer, and only a server's serf can "
+                                                "look at the whole game to answer questions", error=True)
+            return
+        self._heard(speaker, q)
+        self._advise(speaker, q, chat)
 
     def set_model(self, model: str) -> None:
         """The planner's and the chat reader's model (each player picks: they pay for it)."""
@@ -556,6 +595,12 @@ class Actor(FastPaths):
                     await self._learn(ev)
                 except Exception as e:  # noqa: BLE001
                     self.log({"kind": "error", "where": "learn", "error": repr(e)})
+                continue
+            if ev.get("type") == "ask":  # typed in the chat window
+                try:
+                    await self._asked_in_window(ev)
+                except Exception as e:  # noqa: BLE001
+                    self.log({"kind": "error", "where": "ask", "error": repr(e)})
                 continue
             if ev.get("agent") != self.name:
                 continue

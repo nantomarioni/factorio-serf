@@ -3,7 +3,8 @@ I research next?", "how do I set up steel here?") from the live world, not from 
 
 It only looks. It has no plan, order or say tools, so a question never makes the serf do anything, and it runs next to
 the planner in its own session: a question asked while the serf builds something doesn't wait for the build.
-Follow-ups ("and with electric furnaces?") work because the session is kept for a while.
+A question belongs to one of the player's chats (the mod's chat window). The session of the last chat used stays open;
+going back to another one, or starting again after a restart, begins a new session with that chat's messages.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ OUT_MAX = 24000  # characters of one tool reply
 WINDOW_MAX = 5800  # the mod's window takes 6000
 
 SYSTEM = """You advise a Factorio 2.1 (Space Age) player about their own running game. They ask in game chat; your \
-answer opens in a small plain-text window next to their game. With each question you get the current situation, and \
+answer shows in a chat window next to their game. With each question you get the current situation, and \
 you have read-only tools to look closer. You can't change anything in the game.
 
 How to answer:
@@ -47,7 +48,8 @@ ingredients for most recipes, so old fruit gives old products.
 
 Format: plain text, no markdown, no bullets with symbols, no headings. Start with the answer in one or two sentences. \
 Then short paragraphs or numbered steps, most useful first, each step something they can do. Usually 80 to 200 words, \
-fewer when the question is small: they are reading in the middle of a game. Use the names players see (iron plate, not iron-plate). Mark a place as \
+fewer when the question is small: they are reading in the middle of a game. Use the names players see (iron plate, not iron-plate). You may put an icon before an item's name with [item=iron-plate] (or [fluid=...], internal names) \
+where it helps. Mark a place as \
 [gps=x,y,planet] with whole numbers right after you name it; at most 5 places. Answer in the language of the \
 question. Your final message is shown as it is, so don't mention tools or that you are about to look."""
 
@@ -100,6 +102,28 @@ def asked(msg: str, name: str) -> str | None:
     return m.group("q").strip() if m else None
 
 
+def _tidy_text(text: str, limit: int = WINDOW_MAX) -> str:
+    """No markdown, places as plain coordinates, short enough for the mod."""
+    text = GPS.sub(lambda m: f"({round(float(m.group(1)))}, {round(float(m.group(2)))})", text)
+    text = re.sub(r"^#+\s*", "", text, flags=re.M).replace("`", "").strip()
+    raw = text.encode()
+    if len(raw) > limit:  # (the mod counts bytes)
+        text = raw[:limit].decode(errors="ignore")
+        text = text[:max(text.rfind(" "), 1)] + " ..."
+    return text
+
+
+def for_chat(text: str, planet: str) -> tuple[str, list[dict]]:
+    """The answer for the chat window, which shows icons and bold, and its places, which become map buttons."""
+    places = []
+    for m in GPS.finditer(text):
+        p = {"x": round(float(m.group(1))), "y": round(float(m.group(2))), "surface": m.group(3) or planet}
+        if p not in places:
+            places.append(p)
+    text = re.sub(r"\*\*(.+?)\*\*", r"[font=default-bold]\1[/font]", text)
+    return _tidy_text(text), places[:8]
+
+
 def for_window(text: str) -> tuple[str, list[str]]:
     """The answer as the plain-text window shows it, and its places as map links for chat (the window can't show
     links)."""
@@ -109,13 +133,33 @@ def for_window(text: str) -> tuple[str, list[str]]:
         tag = f"[gps={x},{y}" + (f",{m.group(3)}]" if m.group(3) else "]")
         if tag not in places:
             places.append(tag)
-    text = GPS.sub(lambda m: f"({round(float(m.group(1)))}, {round(float(m.group(2)))})", text)
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
-    text = re.sub(r"^#+\s*", "", text, flags=re.M)
-    text = text.replace("`", "").strip()
-    if len(text) > WINDOW_MAX:
-        text = text[:text.rfind(" ", 0, WINDOW_MAX)] + " ..."
+    text = _tidy_text(re.sub(r"\[(?:item|fluid)=[\w-]+\]\s*", "", text))
     return text, places[:5]
+
+
+def looking_words(tool: str, a: dict) -> str:
+    """What a look is about, for the player who waits."""
+    def named(k: str) -> str:
+        return str(a.get(k) or "").replace("-", " ")
+    if tool == "look":
+        try:
+            return f"looking around {round(float(a['x']))}, {round(float(a['y']))}"
+        except (KeyError, TypeError, ValueError):
+            return "looking around"
+    return {"machines": f"checking every {named('name')}", "stored": f"looking for {named('item')} in chests",
+            "flows": "reading what's made and used", "facts": f"looking up {named('name')}",
+            "diagnose": f"finding out what holds up {named('item')}", "next_techs": "checking the research",
+            "wiki": "reading the wiki", "network": "checking the power and robots",
+            "map_tags": "reading your map tags"}.get(tool, "looking over your factory")
+
+
+def recap(messages: list[dict]) -> str:
+    """A chat's earlier messages, for a session that starts in the middle of it."""
+    lines = [f"{'Player' if m.get('who') == 'you' else 'You'}: {str(m.get('text') or '')[:1500]}"
+             for m in messages if m.get("who") in ("you", "serf")]
+    return ("This goes on from an earlier conversation with the player. The game has moved on since: look again before "
+            "you repeat a number or a cause from it.\n\n" + "\n\n".join(lines) + "\n\n") if lines else ""
 
 
 class AdvisorError(Exception):
@@ -123,7 +167,7 @@ class AdvisorError(Exception):
 
 
 class Advisor:
-    FRESH_AFTER = 20 * 60  # secs without a question: the next one starts a new session
+    FRESH_AFTER = 20 * 60  # secs without a question: the next one starts a new session (from the chat's messages)
     FRESH_EVERY = 10  # questions per session
 
     def __init__(self, game, workdir: Path, log_fn=None, model: str = MODEL, effort: str = "medium",
@@ -131,6 +175,8 @@ class Advisor:
         self.g, self.workdir, self.log_fn = game, workdir, log_fn or (lambda rec: None)
         self.model, self.effort, self.timeout = model, effort, timeout
         self.client = None
+        self.open_chat: tuple[str, str] | None = None  # whose chat the open session is: (player, chat id)
+        self.on_look = None  # async fn(words): what it's doing, for the player who waits
         self.asked_n, self.last_t = 0, 0.0
         self.calls, self.errors, self.cost_usd, self._session_cost = 0, 0, 0.0, 0.0
         self.player, self.planet = "", "nauvis"
@@ -186,6 +232,7 @@ class Advisor:
             def make(n):
                 async def handler(args):
                     t0 = time.time()
+                    await self._tell(looking_words(n, args or {}))
                     try:
                         out = await self.run_tool(n, args or {})
                     except Exception as e:  # noqa: BLE001  (the model can try another way)
@@ -201,6 +248,13 @@ class Advisor:
                                   model=self.model, effort=self.effort, cwd=str(self.workdir), max_turns=25,
                                   stderr=lambda line: log.debug("[advisor cli] %s", line))
 
+    async def _tell(self, words: str) -> None:
+        if self.on_look:
+            try:
+                await self.on_look(words)
+            except Exception:  # noqa: BLE001  (only a progress line)
+                pass
+
     async def close(self) -> None:
         c, self.client = self.client, None
         if c:
@@ -213,12 +267,16 @@ class Advisor:
         self.model = model
         self.asked_n = self.FRESH_EVERY  # a fresh session on the next question
 
-    async def answer(self, player: str, question: str, extra: str = "") -> str:
-        """The answer in plain text with [gps=...] places. Raises AdvisorError when there is none."""
+    async def answer(self, player: str, question: str, extra: str = "", chat: str = "", history=None,
+                     on_look=None) -> str:
+        """The answer in plain text with [gps=...] places. Raises AdvisorError when there is none.
+        chat: which of the player's chats this belongs to. history: async fn with that chat's earlier messages, asked
+        for when a session has to start. on_look: async fn(words), told what it's doing."""
         async with self._lock:
             self.player, self.calls, t0 = player, self.calls + 1, time.time()
+            self.on_look = on_look
             try:
-                return await asyncio.wait_for(self._answer(player, question, extra), self.timeout)
+                return await asyncio.wait_for(self._answer(player, question, extra, chat, history), self.timeout)
             except AdvisorError:
                 self.errors += 1
                 await self.close()
@@ -228,24 +286,29 @@ class Advisor:
                 await self.close()
                 raise AdvisorError("it took too long" if isinstance(e, asyncio.TimeoutError) else repr(e)[:300]) from e
             finally:
-                self.last_t = time.time()
-                self.log_fn({"kind": "advisor", "player": player, "q": question, "secs": round(time.time() - t0, 1),
+                self.last_t, self.on_look = time.time(), None
+                self.log_fn({"kind": "advisor", "player": player, "chat": chat, "q": question, "secs": round(time.time() - t0, 1),
                              "cost_usd": round(self.cost_usd, 3)})
 
-    async def _answer(self, player: str, question: str, extra: str) -> str:
+    async def _answer(self, player: str, question: str, extra: str, chat: str, history) -> str:
         from claude_agent_sdk import AssistantMessage, ClaudeSDKClient, ResultMessage, TextBlock
-        if self.client is None or self.asked_n >= self.FRESH_EVERY or time.time() - self.last_t > self.FRESH_AFTER:
+        await self._tell("looking over your factory")
+        before = ""
+        if (self.client is None or self.open_chat != (player, chat) or self.asked_n >= self.FRESH_EVERY
+                or time.time() - self.last_t > self.FRESH_AFTER):
             await self.close()
+            before = recap(await history()) if history else ""
             self.client = ClaudeSDKClient(self._options())
             await self.client.connect()
-            self.asked_n, self._session_cost = 0, 0.0
+            self.asked_n, self._session_cost, self.open_chat = 0, 0.0, (player, chat)
         self.asked_n += 1
         now = json.dumps(await self.situation(), separators=(",", ":"), ensure_ascii=False)[:OUT_MAX]
         try:
             health = await self.run_tool("audit", {})
         except Exception as e:  # noqa: BLE001  (an empty planet, an older mod: it can still look)
             health = f"not available ({e})"
-        await self.client.query(f"{player} asks: {question}\n\nThe situation now: {now}\n\nAudit of the machines on "
+        await self._tell("thinking")
+        await self.client.query(f"{before}{player} asks: {question}\n\nThe situation now: {now}\n\nAudit of the machines on "
                                 f"{self.planet}: {health}"
                                 + (f"\n\nWhat the AI helper character is doing: {extra}" if extra else ""))
         text, result = "", None
