@@ -35,7 +35,9 @@ player calls their own serf @serf), says @all or everyone, answers something {na
 another player.
 - action, one of:
   new_job: asks for new work in the game (build, fix, bring items, follow, research, go somewhere, clear something). \
-A line that points at a broken place ("no gears coming out of [gps], what's up?") is a fix job, not just a question. \
+A line that points at a broken place ("no gears coming out of [gps], what's up?") is a fix job, not just a question; \
+but a line that asks to understand ("why does my fruit line keep backing up?", "what am I doing wrong with ...?") \
+without asking for a repair is ask_planner. \
 A line about a different place than a queued job's spot is a new job.
   add_to_queued: more about a job in `queued` (details, corrections, additions for that same job). Set order.
   change_running: changes how, where or what the running job does (another place, side, item, amount, method). The \
@@ -50,7 +52,8 @@ where it is, what it carries, how it's doing): the answer goes in reply. running
 step (done, run, todo): what it builds, fetches or requests from the logistic network comes from there, so answer \
 those questions from it, never from the order's words alone.
   ask_planner: a question that needs a look at the base or the map first (where something is, how much is made, \
-what's missing, what it would take): the planner looks and answers.
+what's missing, what it would take, why something of theirs behaves as it does, what to do or research next, how to \
+improve or set up something in this base): it is looked into and answered to that player; reply empty.
   todo: asks to put something on the shared Todo List ("add X to the todo list", "put that on the list", "remind us \
 to ..."). It is added as a task; set todo_title, and todo_assign: "me" when {name} should do it, "speaker" when it's \
 for the one asking, else "". reply: a few words, or empty.
@@ -65,8 +68,8 @@ anything else (build, automate, belt A to B, mine, follow, research, move).
 - multi (new_job only): true when the line asks for two or more separate jobs at once ("make gears here and research \
 solar"); one build with several parts is one job.
 - reply: what {name} says in chat right now, short and plain like a teammate (lower case is fine), owning its \
-mistakes out loud. For a new job while it's busy, say it's next or its place in line. For ask_planner, a few words \
-like "let me look" or nothing. Don't claim anything the situation doesn't show. Empty when nothing needs saying.
+mistakes out loud. For a new job while it's busy, say it's next or its place in line. For ask_planner, nothing. Don't claim \
+anything the situation doesn't show. Empty when nothing needs saying.
 - why: a few words on your choice, for the log."""
 
 SCHEMA = {

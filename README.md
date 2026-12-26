@@ -66,6 +66,12 @@ It also answers game questions from this game's own recipes and the Factorio wik
 `@serf what's on vulcanus?`. With mod 0.4.1 the answer opens in a window you can scroll and copy from (older mods: a
 few chat lines only you see). Ctrl+Shift+J shows what it's doing and what's queued.
 
+On a server you run (`--rcon`), questions are answered from **your own game**: `@serf ask why does my fruit line keep
+jamming?`, `@serf ask what should I research next?`. An advisor (`jev/advisor.py`) gets the state of your base and
+looks closer with read-only tools (machines and what they lack, freshness, storage, flows over 1 minute to 10 hours,
+recipes with your mods), next to whatever the serf is building. The answer opens in the window, its places as map
+links in chat. `ask` makes sure a line is read as a question; most questions work without it, and follow-ups do too.
+
 With a Todo List that has the serf's interface (the Todo-List mod plus the patch in `bench/live_mods/`, not yet in the
 released mod), tasks assigned to the serf become its orders, and `@serf put the oil outpost on the todo list` adds one
 (for the serf, for you, or for nobody, as you say).

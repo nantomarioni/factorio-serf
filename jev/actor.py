@@ -28,6 +28,7 @@ from .fastpaths import FastPaths
 from .game import Game
 from .lint import lint, plan_points
 from .steps import Runner, describe, parse_missing, plan_needs, resolve_refs, step_end
+from .advisor import Advisor, asked, for_window
 from .chat_reader import ChatDecision, ChatReader, ChatReaderError
 from .thinker import Request, Thinker
 from .quick_reader import QuickReader
@@ -172,6 +173,10 @@ class Actor(FastPaths):
                                effort=thinker_effort, lint_fn=self._lint) if think else None
         # Opus reads each chat line (what it's for, what to do, the reply); without Opus, plain rules
         self.chat_reader = ChatReader(name) if think else None
+        # Answers questions about the player's own game by looking at it; needs the mod's eval op, so RCON only
+        self.advisor = Advisor(game, workdir / "advisor", self.log) if think and hasattr(
+            getattr(game, "crew", None), "rcon") else None
+        self._advice: set[asyncio.Task] = set()
         self.heard: list[tuple[float, str, str]] = []  # the chat so far (time, who, line), its own lines too
         # A player's own app (g.you set) takes orders from that player only, unless shared: in multiplayer each player
         # brings their own serf on their own Claude login, and every app hears every line.
@@ -280,6 +285,33 @@ class Actor(FastPaths):
         for line in out[:4]:
             await self.reply_to(speaker, line)
 
+    def _advise(self, speaker: str, question: str) -> None:
+        """Look into a question on the side: chat, orders and builds go on meanwhile."""
+        t = asyncio.create_task(self._advice_for(speaker, question))
+        self._advice.add(t)
+        t.add_done_callback(self._advice.discard)
+
+    async def _advice_for(self, speaker: str, question: str) -> None:
+        await self.reply_to(speaker, "looking at your game, the answer opens in a window")
+        try:
+            doing = "" if self.g.away else (self._orders_words() + self._plan_words())[:2000]
+            raw = await self.advisor.answer(speaker, question, doing)
+        except Exception as e:  # noqa: BLE001
+            self.log({"kind": "error", "where": "advisor", "error": str(e)[:300]})
+            await self.reply_to(speaker, f"couldn't answer that: {str(e)[:150]}")
+            return
+        text, places = for_window(raw)
+        self.log({"kind": "advice", "speaker": speaker, "q": question, "a": raw})
+        self._heard(self.name, f"(answered {speaker} in a window) {text[:300]}")
+        try:
+            await self.g.call("note", player=speaker, title=f"{self.name}: {short_text(question, 50)}", text=text)
+        except Exception as e:  # noqa: BLE001  (a mod before 0.4.1, or the player left)
+            self.log({"kind": "error", "where": "advice window", "error": repr(e)[:200]})
+            for line in [x for x in text.splitlines() if x.strip()][:8]:
+                await self.reply_to(speaker, line[:290])
+        if places:
+            await self.reply_to(speaker, "on the map: " + " ".join(places))
+
     def set_model(self, model: str) -> None:
         """The planner's and the chat reader's model (each player picks: they pay for it)."""
         if self.thinker:
@@ -287,6 +319,8 @@ class Actor(FastPaths):
         if self.chat_reader:
             self.chat_reader.model = model
             self.chat_reader.lines = self.chat_reader.FRESH_EVERY  # a fresh session on the next line
+        if getattr(self, "advisor", None):
+            self.advisor.set_model(model)
 
     def settings_words(self) -> str:
         if not self.thinker:
@@ -498,6 +532,10 @@ class Actor(FastPaths):
             await self.thinker.stop()
         if self.chat_reader:
             await self.chat_reader.close()
+        for t in list(self._advice):
+            t.cancel()
+        if getattr(self, "advisor", None):
+            await self.advisor.close()
 
     def _set_busy(self, busy: bool) -> None:
         now = time.time()
@@ -572,6 +610,11 @@ class Actor(FastPaths):
             if not (self.share and (named or "@all" in msg.lower())):
                 return
         if mine and owner and (named or re.search(r"@serf\b", msg, re.I)) and await self._settings_command(msg):
+            return
+        q = asked(msg, self.name) if getattr(self, "advisor", None) and mine else None
+        if q:  # a question for sure: no need to have the line read first, and it works while the serf is away
+            self._heard(speaker, msg)
+            self._advise(speaker, q)
             return
         if self.g.away:
             if f"@{self.name}".lower() in msg.lower() and not getattr(self, "_told_away", False):
@@ -654,6 +697,8 @@ class Actor(FastPaths):
                 await self.say(d.reply or "ok, stopped")
         elif act == "answer" and d.reply:
             await self.say(d.reply)
+        elif act in ("wiki", "ask_planner") and getattr(self, "advisor", None):
+            self._advise(speaker, re.sub(r"^\W*@\S+\s*", "", msg).strip() or msg)
         elif act == "wiki":
             await self._wiki(speaker, msg)
         elif act == "todo":

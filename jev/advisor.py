@@ -1,0 +1,264 @@
+"""The advisor: answers a player's question about their own game ("why does my fruit line keep jamming?", "what should
+I research next?", "how do I set up steel here?") from the live world, not from general knowledge.
+
+It only looks. It has no plan, order or say tools, so a question never makes the serf do anything, and it runs next to
+the planner in its own session: a question asked while the serf builds something doesn't wait for the build.
+Follow-ups ("and with electric furnaces?") work because the session is kept for a while.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from pathlib import Path
+
+from . import gamestate as gs
+
+log = logging.getLogger("jev.advisor")
+
+MODEL = "claude-opus-5-5"
+OUT_MAX = 24000  # characters of one tool reply
+WINDOW_MAX = 5800  # the mod's window takes 6000
+
+SYSTEM = """You advise a Factorio 2.1 (Space Age) player about their own running game. They ask in game chat; your \
+answer opens in a small plain-text window next to their game. With each question you get the current situation, and \
+you have read-only tools to look closer. You can't change anything in the game.
+
+How to answer:
+- Answer about THEIR base. Before you explain a problem, look at the place it happens (machines, then look) and name \
+the actual cause you see: which machine, what it holds, what it lacks, how fresh it is. Before you suggest a build or \
+a next step, check what they have researched, made and stored, and suggest what they can do now with that.
+- Separate what you saw from what you infer. If the data doesn't show the cause, say what you checked and what would \
+settle it. Don't tell them to go and check something you can look up yourself: look it up. Never invent numbers, positions or buildings. Readings are one moment: a machine that is starved right now \
+may work a minute later, so compare with `flows` (1 min, 10 min, 1 h) before calling something broken.
+- They have mods and version 2.1 numbers differ from what you remember. Take recipes, machine speeds, spoil times and \
+fuel from `facts`, not from memory. The wiki is for mechanics; it is 2.0 era.
+- Work out amounts: machines, belts, minutes. Show the short version of the sum.
+- Don't push them past the game: suggest legitimate play only, no cheats or console commands.
+
+Things that are easy to get wrong:
+- spoiled percentages: 0 is fresh, 100 is spoiling now. What a machine makes inherits the staleness of its \
+ingredients for most recipes, so old fruit gives old products.
+- "used" in flows is what machines consumed; an item both unused and full on belts is backed up, not short.
+- a biochamber burns nutrients as fuel: status no_fuel there means no nutrients, not coal.
+- the player may be on another planet than the problem. Every tool takes a planet; default is the player's.
+
+Format: plain text, no markdown, no bullets with symbols, no headings. Start with the answer in one or two sentences. \
+Then short paragraphs or numbered steps, most useful first, each step something they can do. Usually 80 to 200 words, \
+fewer when the question is small: they are reading in the middle of a game. Use the names players see (iron plate, not iron-plate). Mark a place as \
+[gps=x,y,planet] with whole numbers right after you name it; at most 5 places. Answer in the language of the \
+question. Your final message is shown as it is, so don't mention tools or that you are about to look."""
+
+_P = {"planet": {"type": "string", "description": "planet or platform surface name; default: where the player is"}}
+
+
+def _schema(props: dict, required: list[str] = ()) -> dict:
+    return {"type": "object", "properties": props, "required": list(required)}
+
+
+TOOLS = [
+    ("situation", "The current situation again (you already have it, and the audit, for this question).", _schema({})),
+    ("audit", "Every machine on a planet grouped by what it makes: how many work, are starved (and of what), are "
+              "blocked by full outputs or have another problem, with an example position each; ore left under the "
+              "drills.", _schema(_P)),
+    ("flows", "Items and fluids made and used per minute on a planet, averaged over the last 1 and 10 minutes, 1 and "
+              "10 hours, plus the all-time total. items limits it to those (internal names).",
+     _schema({**_P, "items": {"type": "array", "items": {"type": "string"}}})),
+    ("machines", "Where machines are, with status: by building name (biochamber), recipe name or product "
+                 "(internal names).", _schema({**_P, "name": {"type": "string"}}, ["name"])),
+    ("look", "Close look around a spot: each machine with recipe, status, contents and freshness, fuel, modules; "
+             "chests; belts by 16-tile cell with what they carry and how spoiled; inserters with source, target, "
+             "filters. radius up to 48 (default 20).",
+     _schema({**_P, "x": {"type": "number"}, "y": {"type": "number"}, "radius": {"type": "number"}}, ["x", "y"])),
+    ("stored", "Where an item is stored (chests, vehicles, machine outputs) on every planet, biggest first.",
+     _schema({"item": {"type": "string"}}, ["item"])),
+    ("facts", "An item, recipe, building or technology as this game has it, mods included (internal name, e.g. "
+              "bioflux, biochamber, rocket-turret): recipe with time and machines, other recipes for it, what uses "
+              "it, spoil time, fuel value, size, power, research state.", _schema({"name": {"type": "string"}}, ["name"])),
+    ("next_techs", "Every technology that can be researched now, with packs, units or trigger, and what it unlocks.",
+     _schema({})),
+    ("diagnose", "Why an item or fluid is short on a planet: made against used, and each machine that makes or uses "
+                 "it by state.", _schema({**_P, "item": {"type": "string"}}, ["item"])),
+    ("network", "Logistic networks on a planet: roboports, robots, storage.", _schema(_P)),
+    ("map_tags", "The players' own map tags on a planet: their names for places.", _schema(_P)),
+    ("wiki", "A page of the Factorio wiki for how a mechanic works; section=... for one section.",
+     _schema({"query": {"type": "string"}, "section": {"type": "string"}}, ["query"])),
+]
+
+GPS = re.compile(r"\[gps=\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*(?:,\s*([\w-]+)\s*)?\]")
+# "@serf ask why ...", "@serf ? ...": a question for sure, whatever the chat reader would make of it
+ASK = re.compile(r"^\W*@?[\w-]+[\s,:]+(?:ask\b|\?)[\s,:]*(?P<q>.+)$", re.I | re.S)
+
+
+def asked(msg: str, name: str) -> str | None:
+    """The question in "@serf ask <question>" (any serf name the player uses: its own, or serf)."""
+    if not re.match(rf"^\W*@?(?:serf|{re.escape(name)})\b", msg, re.I):
+        return None
+    m = ASK.match(msg.strip())
+    return m.group("q").strip() if m else None
+
+
+def for_window(text: str) -> tuple[str, list[str]]:
+    """The answer as the plain-text window shows it, and its places as map links for chat (the window can't show
+    links)."""
+    places = []
+    for m in GPS.finditer(text):
+        x, y = round(float(m.group(1))), round(float(m.group(2)))
+        tag = f"[gps={x},{y}" + (f",{m.group(3)}]" if m.group(3) else "]")
+        if tag not in places:
+            places.append(tag)
+    text = GPS.sub(lambda m: f"({round(float(m.group(1)))}, {round(float(m.group(2)))})", text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"^#+\s*", "", text, flags=re.M)
+    text = text.replace("`", "").strip()
+    if len(text) > WINDOW_MAX:
+        text = text[:text.rfind(" ", 0, WINDOW_MAX)] + " ..."
+    return text, places[:5]
+
+
+class AdvisorError(Exception):
+    pass
+
+
+class Advisor:
+    FRESH_AFTER = 20 * 60  # secs without a question: the next one starts a new session
+    FRESH_EVERY = 10  # questions per session
+
+    def __init__(self, game, workdir: Path, log_fn=None, model: str = MODEL, effort: str = "medium",
+                 timeout: float = 240):
+        self.g, self.workdir, self.log_fn = game, workdir, log_fn or (lambda rec: None)
+        self.model, self.effort, self.timeout = model, effort, timeout
+        self.client = None
+        self.asked_n, self.last_t = 0, 0.0
+        self.calls, self.errors, self.cost_usd, self._session_cost = 0, 0, 0.0, 0.0
+        self.player, self.planet = "", "nauvis"
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ looking
+    async def situation(self) -> dict:
+        s = await gs.look(self.g, gs.SITUATION, player=self.player)
+        self.planet = (s.get("player") or {}).get("planet") or self.planet
+        return s
+
+    async def run_tool(self, name: str, a: dict) -> str:
+        planet = str(a.get("planet") or self.planet)
+        if name == "situation":
+            out = await self.situation()
+        elif name == "audit":
+            from . import audit
+            out = audit.words(await self.g.call("audit", surface=planet, timeout=60), groups=40)
+        elif name == "flows":
+            out = await gs.look(self.g, gs.FLOWS, planet=planet, items=[str(x) for x in a.get("items") or []][:30])
+        elif name == "machines":
+            out = await gs.look(self.g, gs.MACHINES, name=str(a["name"]), planet=a.get("planet"))
+        elif name == "look":
+            out = await gs.look(self.g, gs.LOOK, planet=planet, x=float(a["x"]), y=float(a["y"]),
+                                radius=float(a.get("radius") or 20))
+            if isinstance(out, dict) and out.get("machines"):
+                out["machines"] = gs.grouped(out["machines"])
+        elif name == "stored":
+            out = await gs.look(self.g, gs.STORED, item=str(a["item"]))
+        elif name == "facts":
+            out = await gs.look(self.g, gs.FACTS, name=str(a["name"]).strip().lower().replace(" ", "-"))
+        elif name == "next_techs":
+            out = await gs.look(self.g, gs.NEXT_TECHS)
+        elif name == "diagnose":
+            out = gs.tidy(await self.g.call("diagnose", surface=planet, item=str(a["item"])))
+        elif name == "network":
+            out = gs.tidy(await self.g.call("network", surface=planet))
+        elif name == "map_tags":
+            out = gs.tidy(await self.g.call("tags", surface=planet, limit=40))
+        elif name == "wiki":
+            from . import knowledge
+            out = await asyncio.to_thread(knowledge.lookup, str(a["query"]), a.get("section"))
+        else:
+            raise ValueError(f"no tool {name}")
+        out = out if isinstance(out, str) else json.dumps(out, separators=(",", ":"), ensure_ascii=False)
+        return out if len(out) <= OUT_MAX else out[:OUT_MAX] + " [cut: ask for a smaller area or fewer items]"
+
+    # ------------------------------------------------------------------ session
+    def _options(self):
+        from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server, tool
+        made = []
+        for tname, desc, schema in TOOLS:
+            def make(n):
+                async def handler(args):
+                    t0 = time.time()
+                    try:
+                        out = await self.run_tool(n, args or {})
+                    except Exception as e:  # noqa: BLE001  (the model can try another way)
+                        out = f"error: {str(e) or repr(e)}"[:600]
+                    self.log_fn({"t": t0, "kind": "advisor_tool", "tool": n, "args": args, "out": out[:1500],
+                                 "chars": len(out), "secs": round(time.time() - t0, 2)})
+                    return {"content": [{"type": "text", "text": out}]}
+                return handler
+            made.append(tool(tname, desc, schema)(make(tname)))
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        return ClaudeAgentOptions(system_prompt=SYSTEM, mcp_servers={"game": create_sdk_mcp_server("game", tools=made)},
+                                  tools=[], allowed_tools=[f"mcp__game__{t[0]}" for t in TOOLS], setting_sources=[],
+                                  model=self.model, effort=self.effort, cwd=str(self.workdir), max_turns=25,
+                                  stderr=lambda line: log.debug("[advisor cli] %s", line))
+
+    async def close(self) -> None:
+        c, self.client = self.client, None
+        if c:
+            try:
+                await c.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def set_model(self, model: str) -> None:
+        self.model = model
+        self.asked_n = self.FRESH_EVERY  # a fresh session on the next question
+
+    async def answer(self, player: str, question: str, extra: str = "") -> str:
+        """The answer in plain text with [gps=...] places. Raises AdvisorError when there is none."""
+        async with self._lock:
+            self.player, self.calls, t0 = player, self.calls + 1, time.time()
+            try:
+                return await asyncio.wait_for(self._answer(player, question, extra), self.timeout)
+            except AdvisorError:
+                self.errors += 1
+                await self.close()
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.errors += 1
+                await self.close()
+                raise AdvisorError("it took too long" if isinstance(e, asyncio.TimeoutError) else repr(e)[:300]) from e
+            finally:
+                self.last_t = time.time()
+                self.log_fn({"kind": "advisor", "player": player, "q": question, "secs": round(time.time() - t0, 1),
+                             "cost_usd": round(self.cost_usd, 3)})
+
+    async def _answer(self, player: str, question: str, extra: str) -> str:
+        from claude_agent_sdk import AssistantMessage, ClaudeSDKClient, ResultMessage, TextBlock
+        if self.client is None or self.asked_n >= self.FRESH_EVERY or time.time() - self.last_t > self.FRESH_AFTER:
+            await self.close()
+            self.client = ClaudeSDKClient(self._options())
+            await self.client.connect()
+            self.asked_n, self._session_cost = 0, 0.0
+        self.asked_n += 1
+        now = json.dumps(await self.situation(), separators=(",", ":"), ensure_ascii=False)[:OUT_MAX]
+        try:
+            health = await self.run_tool("audit", {})
+        except Exception as e:  # noqa: BLE001  (an empty planet, an older mod: it can still look)
+            health = f"not available ({e})"
+        await self.client.query(f"{player} asks: {question}\n\nThe situation now: {now}\n\nAudit of the machines on "
+                                f"{self.planet}: {health}"
+                                + (f"\n\nWhat the AI helper character is doing: {extra}" if extra else ""))
+        text, result = "", None
+        async for m in self.client.receive_response():
+            if isinstance(m, AssistantMessage):
+                t = "".join(b.text for b in m.content if isinstance(b, TextBlock)).strip()
+                text = t or text  # the last message with words is the answer; earlier ones are between lookups
+            elif isinstance(m, ResultMessage):
+                total = float(m.total_cost_usd or 0)
+                self.cost_usd += max(0.0, total - self._session_cost)
+                self._session_cost, result = total, m
+        if result is not None and result.is_error:
+            raise AdvisorError(f"{result.subtype}: {(result.result or text)[:200]}")
+        if not text:
+            raise AdvisorError("no answer")
+        return text

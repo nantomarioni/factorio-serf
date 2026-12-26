@@ -2008,6 +2008,35 @@ def test_quickbelt_shape():
           [t for t in skip if not BELT_SHAPE.search(t)] + [t for t in keep if BELT_SHAPE.search(t)])
 
 
+def test_advisor_questions():
+    from jev.advisor import asked, for_window
+    yes = {"@serf ask why is it stuck?": "why is it stuck?", "@serf ? how much iron": "how much iron",
+           "serf, ask what next": "what next", "@bob-serf ask: what next": "what next"}
+    no = ["@serf build 4 drills", "@serf ask", "@other ask why", "ask me later", "@serf asking for a friend"]
+    check("advisor: a line that asks for sure", all(asked(k, "bob-serf") == v for k, v in yes.items())
+          and not any(asked(x, "bob-serf") for x in no),
+          [(k, asked(k, "bob-serf")) for k in list(yes) + no])
+    t, places = for_window("## Why\nThe **biochamber** [gps=-4.6,12,gleba] is dry, and [gps=-4.6,12,gleba] again; [gps=1,2]")
+    check("advisor: the window gets plain text, chat gets each place once", t == "Why\nThe biochamber (-5, 12) is dry, "
+          "and (-5, 12) again; (1, 2)" and places == ["[gps=-5,12,gleba]", "[gps=1,2]"], (t, places))
+    check("advisor: a long answer fits the mod's window", len(for_window("word " * 3000)[0]) < 6000)
+
+
+def test_gamestate():
+    from jev import gamestate as gs
+    c = gs.code("return A.name", {"name": "a'..error('x')..'\\\n]]"})
+    lit = c.split("json_to_table('", 1)[1].split("')\n", 1)[0]
+    raw = lit.replace("\\'", "'").replace("\\\\", "\\")
+    check("gamestate: an argument stays inside its string", json.loads(raw)["name"] == "a'..error('x')..'\\\n]]"
+          and "'" not in lit.replace("\\'", ""), lit)
+    ms = [{"name": "stone-furnace", "last_recipe": "iron-plate", "status": "no_fuel", "at": [i, 0]} for i in range(9)]
+    g = gs.grouped(ms + [{"name": "lab", "status": "working", "at": [0, 9]}])
+    check("gamestate: a column of the same furnaces is 3 and a list of places", len(g) == 5
+          and g[3]["same_as_above"] == 6 and len(g[3]["at"]) == 6, g)
+    check("gamestate: Lua's floats and empties tidied", gs.tidy({"a": 35.29999999, "b": 2.0, "c": {}, "d": [], "e": 0})
+          == {"a": 35.3, "b": 2, "e": 0})
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
