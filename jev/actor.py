@@ -1205,7 +1205,9 @@ class Actor(FastPaths):
                 return False
             report = r or "I found no fault I could fix on my own."
             return await self._planned(o, f"New order from {o.speaker}: \"{o.text}\"\n\nThe actor's quick look: {report}")
-        if o.playbook == "deliver" and (o.focus or o.speaker != self.name):
+        # only a plain "50 plates to that chest": a project's order to move stock between chests that also named "the 41
+        # labs" was read as "bring 41 labs" (27 Dec 2026)
+        if o.playbook == "deliver" and (o.focus or o.speaker != self.name) and not o.project and len(o.points) <= 1:
             r = await self._deliver(o)
             if r is True:
                 return True
