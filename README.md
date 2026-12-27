@@ -88,6 +88,7 @@ released mod), tasks assigned to the serf become its orders, and `@serf put the 
 | the planner's and chat reader's model (opus by default) | `serf --model sonnet` | `@serf use sonnet` |
 | how hard the planner thinks | `serf --effort high` | `@serf set effort low`/`medium`/`high`/`max` |
 | the quick reads' model (sonnet by default) | `serf --quick-model haiku` | `@serf set quick haiku` |
+| how much it does unasked: focused (the default) does what you ask and nothing else; independent also refuels, repairs, keeps the labs busy and works on whatever holds a project back | | `@serf focus`/`independent` (kept per world) |
 | show them | | `@serf settings` |
 
 **Feedback:** start a chat line with `!` (`! it took my belts apart`) when something goes wrong. On a server with the

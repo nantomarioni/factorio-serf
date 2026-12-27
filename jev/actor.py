@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import craft, decide, quickbuild
+from . import craft, decide, mode, quickbuild
 from .project import OBVIOUS, Project
 from .fastpaths import FastPaths
 from .game import Game, play_sleep
@@ -142,6 +142,7 @@ def short_model(model: str) -> str:
 
 
 class Actor(FastPaths):
+    independent = False  # focused unless a player says otherwise (jev/mode.py)
     def __init__(self, game: Game, jev: QuickReader, workdir: Path, name: str = "serf", think: bool = True,
                  thinker_effort: str | None = None):
         self.g, self.jev, self.name = game, jev, name
@@ -204,6 +205,7 @@ class Actor(FastPaths):
         # running order were lost every time)
         self.orders_path: Path | None = None
         self.project_file: Path | None = None  # the running project, the same way
+        self.mode_path: Path | None = None  # focused or independent, the same way
         self._orders_saved = None
 
     # ------------------------------------------------------------------ logging / chat
@@ -364,9 +366,37 @@ class Actor(FastPaths):
 
     def settings_words(self) -> str:
         if not self.thinker:
-            return f"no planner; quick reads {short_model(self.jev.model)}"
-        return (f"planning with {short_model(self.thinker.model)} at {self.thinker.effort or 'default'} effort, quick "
+            return f"{mode.WORDS[self.independent]}; no planner; quick reads {short_model(self.jev.model)}"
+        return (f"{mode.WORDS[self.independent]}; planning with {short_model(self.thinker.model)} at {self.thinker.effort or 'default'} effort, quick "
                 f"reads with {short_model(self.jev.model)}")
+
+    def set_mode(self, independent: bool) -> None:
+        self.independent = independent
+        self.log({"kind": "mode", "independent": independent})
+        if self.mode_path:
+            try:
+                self.mode_path.write_text(json.dumps({"independent": independent}))
+            except OSError as e:
+                self.log({"kind": "error", "where": "set_mode", "error": repr(e)})
+        if not independent:  # what it started on its own stops; what a player asked for carries on
+            for o in self.orders:
+                if o.speaker == self.name and o.status in ("new", "working", "thinking"):
+                    o.status = "cancelled"
+        if self.project and self.project.active:
+            self.project.hear("(settings)", f"the serf's mode is now {mode.WORDS[independent]}")
+            self.project.nudge()
+
+    def _research_refused(self, o: Order, st: dict) -> str | None:
+        """Focused: no plan touches the research queue unless a player's words asked for it."""
+        if self.independent or st.get("do") not in ("research", "wait_research"):
+            return None
+        pr = o.project
+        said = [pr.goal, *pr.player_lines] if pr else [o.text, *(str(n) for n in o.notes or [])]
+        if mode.may_research(said, str(st.get("tech") or "")):
+            return None
+        return ("focused mode: nobody asked for research, so the queue stays as it is. Leave research out of the plan; if "
+                f"the build can't work without it, tell the player (they can say \"@{self.name} research "
+                f"{st.get('tech') or '...'}\")")
 
     async def _settings_command(self, msg: str) -> bool:
         """The owner's "@serf set effort high" / "@serf use sonnet" / "@serf settings": changed at once, no model
@@ -374,6 +404,11 @@ class Actor(FastPaths):
         text = re.sub(r"@\S+", "", msg).strip().lower()
         if len(text) > 40:
             return False
+        m = mode.COMMAND.fullmatch(text)
+        if m:
+            self.set_mode(m.group(1) == "independent")
+            await self.say(f"ok, {mode.WORDS[self.independent]}")
+            return True
         m = re.fullmatch(r"(?:set\s+)?(?:thinking\s+)?effort\s+(?:to\s+)?(low|medium|high|max)\W*", text)
         if m and self.thinker:
             self.thinker.effort = m.group(1)
@@ -391,8 +426,8 @@ class Actor(FastPaths):
             await self.say(f"ok: {self.settings_words()}")
             return True
         if re.fullmatch(r"(?:show\s+)?settings\W*", text):
-            await self.say(f"{self.settings_words()}. Change: @serf set effort low|medium|high|max, @serf use "
-                           "opus|sonnet|haiku")
+            await self.say(f"{self.settings_words()}. Change: @serf focus|independent, @serf set effort "
+                           "low|medium|high|max, @serf use opus|sonnet|haiku")
             return True
         return False
 
@@ -494,6 +529,7 @@ class Actor(FastPaths):
         if self.thinker:
             await self.thinker.start()
         self.load_state()
+        self.load_mode()
         resumed = self.load_orders()
         self._tasks = [asyncio.create_task(self._chat_loop()), asyncio.create_task(self._work_loop()),
                        asyncio.create_task(self._watch_loop()), asyncio.create_task(self._event_loop()),
@@ -574,6 +610,13 @@ class Actor(FastPaths):
         self.next_id = max(self.next_id, int(d.get("next_id") or 1), *(o.id + 1 for o in out))
         self.log({"kind": "resumed", "orders": [o.id for o in out]})
         return out
+
+    def load_mode(self) -> None:
+        try:
+            if self.mode_path and self.mode_path.exists():
+                self.independent = bool(json.loads(self.mode_path.read_text()).get("independent"))
+        except (OSError, ValueError, AttributeError) as e:
+            self.log({"kind": "error", "where": "load_mode", "error": repr(e)})
 
     def load_state(self) -> None:
         if not self.state_path or not self.state_path.exists():
@@ -1315,7 +1358,7 @@ class Actor(FastPaths):
         while True:
             await asyncio.sleep(self.watch_every)
             self.save_state()
-            if self._busy() or self.g.away or self.g.empty:
+            if self._busy() or self.g.away or self.g.empty or not self.independent:
                 continue
             # chests a plan stocked by hand (e.g. coal for a boiler or plastic plant): top them up before they run dry
             for c in list(self.stocked):
@@ -1730,6 +1773,7 @@ class Actor(FastPaths):
         fut = asyncio.get_running_loop().create_future()
         self._plan_waiters[o.id] = fut
         o.status = "thinking"
+        text = ("" if self.independent else mode.PLAN) + text
         self.thinker.ask(Request("order" if o.plans == 0 else "report", text, o.id, effort=effort))
         if o.plans == 0 and self.prefetch:
             self._prefetching = asyncio.create_task(self._prefetch(o))
@@ -2144,7 +2188,8 @@ class Actor(FastPaths):
                 await self.g.status(text=f"{describe(st)[:80]}")
                 self._step_state(o, i, "run")
                 t_step = time.time()
-                r = await self.runner.run(st)
+                no = self._research_refused(o, st)
+                r = {"ok": False, "msg": no} if no else await self.runner.run(st)
                 secs = time.time() - t_step
                 self.log({"kind": "step", "order": o.id, "i": i, "step": st, "ok": r.get("ok"), "msg": r.get("msg")})
                 self._step_state(o, i, "ok" if r.get("ok") else "fail")
@@ -2288,7 +2333,8 @@ class Actor(FastPaths):
         try:
             w = await self.world(center, 20)
             fl = w.faults()
-            heal = [f for f in fl if f["kind"] in self.HEAL_KINDS and f.get("fixes")]
+            heal = [f for f in fl if f["kind"] in self.HEAL_KINDS and f.get("fixes")
+                    and (self.independent or (f["kind"] != "boiler_fuel" and mode.near_plan(plan, f["at"])))]
             if heal and not plan.get("_healed"):
                 # faults code can fix by itself (fuel, power) get fixed before the planner hears about it
                 plan["_healed"] = True
@@ -2350,7 +2396,9 @@ class Actor(FastPaths):
         return (f"Your plan for order {o.id} (\"{o.text}\") finished and its checks passed, but the order asks for "
                 f"{item} at {want:g} a minute and the base makes {made:g} a minute now. Submit what's still missing for "
                 "that rate (more=true while more follows); if what's built will reach it on its own, submit a plan "
-                "with just a wait step long enough for it to ramp up.")
+                "with just a wait step long enough for it to ramp up." +
+                ("" if self.independent else " If it's built and only short of what the base supplies, don't build more "
+                 "supply: say in one line what is short and by how much, and submit just a wait step."))
 
     async def _check(self, e: dict) -> tuple[bool, str]:
         c = e.get("check")
@@ -2775,7 +2823,7 @@ class Actor(FastPaths):
     async def _keep_lights_on(self, o: Order) -> None:
         """Between the steps of a plan, once a minute: refuel the low boilers of the grid where the order is. A
         hand-fed base otherwise goes dark in the middle of a long order, and every blackout costs a replan."""
-        if not o.focus or time.time() - getattr(self, "_lights_t", 0) < 60:
+        if not self.independent or not o.focus or time.time() - getattr(self, "_lights_t", 0) < 60:
             return
         self._lights_t = time.time()
         try:

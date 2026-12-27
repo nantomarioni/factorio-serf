@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from . import progress
+from . import mode, progress
 from .game import awake, play_sleep, played
 from .thinker import TOOLS
 
@@ -162,6 +162,8 @@ class Project:
         self.keep = keep  # where the running project is written down, for a restart of the app
         self.given = 0  # orders given, those before a restart included
         self.running: dict | None = None  # the order it waits for now
+        self.player_lines: list[str] = []  # the players' own words: what focused mode takes as asked for
+        self._nudged = asyncio.Event()  # ends a wait early
         self.heard: list[str] = []  # what players and the serf said, for the next report
         self.kept_research: list[str] = []  # techs the research keeper queued since the last report
         self.last: dict | None = None
@@ -182,6 +184,16 @@ class Project:
     def hear(self, who: str, text: str) -> None:
         self.heard.append(time.strftime("%H:%M ") + f"{who}: {text[:240]}")
         del self.heard[:-30]
+        if who not in (self.actor.name, "(settings)"):
+            self.player_lines = (self.player_lines + [text[:240]])[-20:]
+            self.nudge()
+
+    def nudge(self) -> None:
+        self._nudged.set()
+
+    @property
+    def focused(self) -> bool:
+        return not getattr(self.actor, "independent", True)
 
     def save(self) -> None:
         """Write the project down: it carries on after a restart of the app (an update used to end it)."""
@@ -195,7 +207,7 @@ class Project:
             tmp.write_text(json.dumps({
                 "goal": self.goal, "speaker": self.speaker, "saved": time.time(), "tick": getattr(self.actor.g, "tick", 0),
                 "played": played(self.actor.g) - self.t0, "given": self.given, "turns": self.turns, "usd": self.usd,
-                "last": self.last, "heard": self.heard, "running": self.running}, default=str))
+                "last": self.last, "heard": self.heard, "player_lines": self.player_lines, "running": self.running}, default=str))
             tmp.replace(self.keep)
         except OSError as e:
             self._log({"kind": "error", "where": "save", "error": repr(e)})
@@ -212,6 +224,7 @@ class Project:
         self.t0 -= float(d.get("played") or 0)
         self.given, self.turns, self.usd = int(d.get("given") or 0), int(d.get("turns") or 0), float(d.get("usd") or 0)
         self.last, self.heard = d.get("last"), list(d.get("heard") or [])
+        self.player_lines = list(d.get("player_lines") or [])
         r = d.get("running")
         if r:
             self.last = {"text": r["text"], "mins": max(0.0, (float(d.get("played") or 0) - float(r.get("at") or 0)) / 60),
@@ -244,6 +257,8 @@ class Project:
             await awake(g, lambda: not self.active)
             if not self.active:
                 break
+            if getattr(self, "focused", False):  # the research queue is the players'
+                continue
             try:
                 p = await progress.probe(g)
                 if not (p.get("ents") or {}).get("lab"):
@@ -286,7 +301,8 @@ class Project:
                 if not self.active:
                     break
                 p = await self._probe()
-                self.health = await self._audit() if self.style == "player" else ""
+                self.health = await self._audit() if self.style == "player" and not self.focused else ""
+                self._nudged.clear()
                 when = f"+{int((played(a.g) - self.t0) / 60)}m"
                 try:
                     d = await self._decide(self._report(p), when)
@@ -310,7 +326,7 @@ class Project:
                     mins = max(1.0, min(30.0, float(d.get("wait") or 5)))
                     why = " ".join(str(d.get("why") or "letting the factory run").split())  # else it looks stuck
                     await a.say(f"waiting {mins:.0f} min: {why}"[:250])
-                    await play_sleep(a.g, mins * 60, lambda: not self.active)
+                    await play_sleep(a.g, mins * 60, lambda: not self.active or self._nudged.is_set())
                     self.last = {"text": f"(you waited {mins:.0f} min)", "outcome": "waited", "mins": mins}
                 self.save()
         finally:
@@ -466,7 +482,7 @@ class Project:
         if p:
             r = progress.rates(self.probes[-2], p) if len(self.probes) >= 2 else None
             lines.append("State of the world:\n" + progress.summary(p, r))
-            stuck = self._stuck(p)
+            stuck = "" if getattr(self, "focused", False) else self._stuck(p)
             if stuck:
                 lines.append(stuck)
         if self.last:
@@ -476,7 +492,7 @@ class Project:
             lines.append(s)
         if getattr(self, "health", ""):
             lines.append("The base's health (audit):\n" + self.health)
-        hand = self._by_hand()
+        hand = "" if getattr(self, "focused", False) else self._by_hand()
         if hand:
             lines.append(hand)
         if self.kept_research:
@@ -556,6 +572,8 @@ class Project:
             system += "\nPlaybooks saved by earlier projects (orders that worked; adapt places to this world):\n" + \
                 "\n".join(f"- {n} (when: {b.get('when')}; got: {b.get('result') or '?'}): " + " | ".join(b["orders"])
                           for n, b in list(books.items())[-12:])
+        if self.focused:
+            system += mode.PROJECT.format(name=self.actor.name, speaker=self.speaker)
         kw = dict(system_prompt=system, mcp_servers={"world": server}, tools=[],
                   allowed_tools=[f"mcp__world__{t.name}" for t in sdk_tools], setting_sources=[], model=self.model,
                   cwd=str(self.workdir), max_turns=24)

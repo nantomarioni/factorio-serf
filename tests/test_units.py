@@ -1801,6 +1801,12 @@ def _fake_actor(owner="otterplex", name="otterplex-serf", share=False):
 
     class Fake:
         _settings_command = Actor._settings_command
+        set_mode = Actor.set_mode
+        independent, mode_path, orders = False, None, []
+
+        def log(self, d):
+            pass
+
         settings_words = Actor.settings_words
         set_model = Actor.set_model
         _on_chat = Actor._on_chat
@@ -2283,6 +2289,108 @@ def test_biochamber_takes_no_coal():
     f = {x["u"]: x for x in w.faults() if x["kind"] == "no_fuel"}
     check("faults: a biochamber out of nutrients isn't given coal, a furnace is", f[1]["fixes"] == []
           and "nutrients" in f[1]["text"] and f[2]["fixes"], f)
+
+
+
+def test_modes():
+    import asyncio
+    import tempfile
+    from types import SimpleNamespace
+    from jev import mode, project
+    from jev.actor import Actor, Order
+    d = Path(tempfile.mkdtemp())
+    a = _fake_actor()
+    got = []
+    for line in ("@serf independent", "@serf focus", "@serf be independent", "@serf focused mode",
+                 "@serf focus on the purple science"):
+        _chat(a, "otterplex", line)
+        got.append(a.independent)
+    check("mode: switched in chat, 'focus on ...' is an order", got == [True, False, True, False, False]
+          and len(a.said) == 4 and len(a.read) == 1, (got, a.said, a.read))
+
+    class G:
+        name, away, empty, tick, clock = "serf", False, False, 1, 0.0
+
+        def played(self):
+            return self.clock
+
+        async def status(self, **k):
+            pass
+    looked, ran = [], []
+    b = Actor(G(), None, d, "serf", think=False)
+    b.mode_path = d / "mode.json"
+    b.load_mode()
+    fresh = b.independent
+    b.set_mode(True)
+    c = Actor(G(), None, d, "serf", think=False)
+    c.mode_path = b.mode_path
+    c.load_mode()
+    check("mode: focused at first, and the choice survives a restart", (fresh, c.independent) == (False, True))
+
+    async def world(*k):
+        looked.append(k)
+        return SimpleNamespace(grids={})
+
+    async def topped():
+        pass
+
+    async def lights(on):
+        b.independent, b._lights_t = on, 0
+        looked.clear()
+        await b._keep_lights_on(Order(1, "x", "nico", "plan", [(0.0, 0.0)]))
+        return len(looked)
+    b.world, b._top_up_burners = world, topped
+    got = asyncio.run(lights(False)), asyncio.run(lights(True))
+    check("mode: focused looks after no generators during an order", got == (0, 1), got)
+
+    async def run(st):
+        ran.append(st["do"])
+        return {"ok": True, "msg": "ok"}
+    b.runner.run = run
+    pr = project.Project(b, "purple science 60/min", "nico", d / "p")
+    o = Order(2, "@serf queue steel productivity", "project", "plan", [])
+    o.project, b.independent = pr, False
+    st = {"do": "research", "tech": "steel-plate-productivity"}
+    no = b._research_refused(o, st)
+    own = b._research_refused(Order(3, "research steel plate productivity", "nico", "plan", []), st)
+    pr.hear("nico", "yes, research it")
+    yes = b._research_refused(o, st)
+    pr.player_lines.clear()
+    b.independent = True
+    free = b._research_refused(o, st)
+    check("mode: focused leaves the research queue alone unless a player asked", bool(no) and not own and not yes and not free,
+          (no, own, yes, free))
+    plan = {"steps": [{"do": "place", "x": 10.5, "y": 4.5}, {"do": "connect", "from": [30, 0], "to": [40, 0]}]}
+    check("mode: only what the plan built is healed", mode.near_plan(plan, (12, 5)) and mode.near_plan(plan, (39, 1))
+          and not mode.near_plan(plan, (80, 5)))
+
+    async def waits():
+        async def nothing(self):
+            return None
+        turns, told = [], []
+
+        async def decide(self, report, when):
+            turns.append(report)
+            return {"wait": 30, "why": "nico's answer"} if len(turns) == 1 else {"finish": True, "done": True, "summary": "ok"}
+
+        async def say(t):
+            told.append(t)
+        P = project.Project
+        real = P._decide, P._probe, P._audit
+        P._decide, P._probe, P._audit = decide, nothing, nothing
+        b.say, b.independent = say, False
+        try:
+            q = project.Project(b, "purple science", "nico", d / "q")
+            t = asyncio.create_task(q.run())
+            await asyncio.sleep(0.1)
+            before = len(turns)
+            q.hear("nico", "yes, fix the iron")
+            await asyncio.wait_for(t, 5)
+            return before, len(turns), "yes, fix the iron" in turns[1]
+        finally:
+            P._decide, P._probe, P._audit = real
+    got = asyncio.run(waits())
+    check("project: a player's answer ends a wait at once", got == (1, 2, True), got)
 
 
 
