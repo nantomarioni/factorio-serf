@@ -558,6 +558,10 @@ class World:
             st = e.get("s")
             pos = (e["x"], e["y"])
             if st == "no_fuel" or ("fuel" in e and not e.get("fuel") and st not in ("working",) and e["t"] in ("boiler", "furnace", "mining-drill")):
+                if e["n"] == "biochamber":  # it burns nutrients: coal is refused (27 Dec 2026: tried every 45 s)
+                    out.append({"kind": "no_fuel", "u": e["u"], "at": pos, "fixes": [],
+                                "text": f"{self.name(e['u'])} at {fmt_xy(pos)} is out of nutrients (its fuel)"})
+                    continue
                 out.append({"kind": "no_fuel", "u": e["u"], "at": pos,
                             "text": f"{self.name(e['u'])} at {fmt_xy(pos)} is out of fuel",
                             "fixes": [{"do": "refuel", "x": e["x"], "y": e["y"],

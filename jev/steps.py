@@ -450,6 +450,24 @@ class Runner:
     # Vulcanus (25 Oct) boxed itself in among its own electric drills and stayed stuck: neither was on the list.
     LIFT_LAST = ("furnace", "mining-drill")
 
+    async def _walks_from(self, x: float, y: float) -> bool:
+        for dx, dy in ((14, 0), (-14, 0), (0, 14), (0, -14)):
+            if (await self.g.run({"op": "move", "x": x + dx, "y": y + dy, "radius": 6}, timeout=60)).get("ok"):
+                return True
+        return False
+
+    async def _sidestep(self, x: float, y: float) -> bool:
+        """Step aside, no path needed (the mod walks under 2.5 tiles straight): a belt can carry the character against
+        a cliff's edge, and from inside that edge every path fails. 27 Dec 2026: 40 minutes at one spot, lifting
+        belts, which never block a character, with free ground all round it."""
+        for dx, dy in ((0, 1.5), (1.5, 0), (0, -1.5), (-1.5, 0), (1.5, 1.5), (-1.5, 1.5), (1.5, -1.5), (-1.5, -1.5)):
+            await self.g.run({"op": "move", "x": x + dx, "y": y + dy, "radius": 0.4}, timeout=15)
+            px, py = (await self.g.me())["position"]
+            if math.hypot(px - x, py - y) > 0.7 and await self._walks_from(px, py):
+                self.log_fn({"t": time.time(), "kind": "escape", "trapped": True, "through": "a side step", "out": True})
+                return True
+        return False
+
     async def escape(self) -> bool:
         """Several places in a row have no path: if the character can't walk anywhere, it has walled itself in
         (belts, pipes, drills, furnaces round it). Do what a player does: pick up the nearest piece beside it, step
@@ -458,11 +476,11 @@ class Runner:
         try:
             me = await self.g.me()
             x, y = me["position"]
-            for dx, dy in ((14, 0), (-14, 0), (0, 14), (0, -14)):
-                r = await self.g.run({"op": "move", "x": x + dx, "y": y + dy, "radius": 6}, timeout=60)
-                if r.get("ok"):
-                    self.log_fn({"t": time.time(), "kind": "escape", "trapped": False})
-                    return False  # it can walk: the places it wanted are unreachable, not the character stuck
+            if await self._walks_from(x, y):
+                self.log_fn({"t": time.time(), "kind": "escape", "trapped": False})
+                return False  # it can walk: the places it wanted are unreachable, not the character stuck
+            if await self._sidestep(x, y):
+                return True
             sc = await self.g.scan(center=(x, y), radius=5)
 
             def beside(e):  # touching the character: big machines' centres sit farther off (an electric drill: 1.5+)

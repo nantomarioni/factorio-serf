@@ -2242,6 +2242,50 @@ def test_project_survives_a_restart():
     check("project: a wait is said in chat, with its reason", said == ["waiting 4 min: the labs need packs"], said)
 
 
+def test_sidestep():
+    import asyncio
+    from jev.steps import Runner
+
+    class G:
+        """Wedged in a cliff's edge at 0,0: nothing far is reachable until it has stepped south."""
+        name = "serf"
+
+        def __init__(self, loose):
+            self.at, self.loose, self.ops = [0.0, 0.0], loose, []
+
+        async def me(self):
+            return {"position": list(self.at)}
+
+        async def scan(self, **k):
+            return {"ents": [{"u": 1, "n": "transport-belt", "t": "transport-belt", "x": 1, "y": 0}]}
+
+        async def call(self, *a, **k):
+            return {}
+
+        async def run(self, a, timeout=0):
+            self.ops.append(a["op"])
+            if a["op"] != "move":
+                return {"ok": False}
+            if a["radius"] < 1 and self.loose and a["y"] > 1:
+                self.at = [a["x"], a["y"]]
+                return {"ok": True}
+            return {"ok": self.at != [0.0, 0.0]}
+    a, b = Runner(G(True)), Runner(G(False))
+    got = asyncio.run(a.escape()), asyncio.run(b.escape())
+    check("escape: a side step frees it from a cliff's edge, no belt lifted", got == (True, False)
+          and "mine" not in a.g.ops and "mine" in b.g.ops and b.boxed_in, (got, a.g.ops, b.g.ops))
+
+
+def test_biochamber_takes_no_coal():
+    w = World({"center": [0, 0], "radius": 10, "ents": [
+        {"u": 1, "n": "biochamber", "t": "assembling-machine", "x": 0.5, "y": 0.5, "s": "no_fuel", "r": "bioflux"},
+        {"u": 2, "n": "stone-furnace", "t": "furnace", "x": 6, "y": 0, "s": "no_fuel"}]})
+    f = {x["u"]: x for x in w.faults() if x["kind"] == "no_fuel"}
+    check("faults: a biochamber out of nutrients isn't given coal, a furnace is", f[1]["fixes"] == []
+          and "nutrients" in f[1]["text"] and f[2]["fixes"], f)
+
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
