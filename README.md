@@ -94,6 +94,13 @@ released mod), tasks assigned to the serf become its orders, and `@serf put the 
 `serf-flags` service (see `hosting/`), that saves the world right then with your note and what every serf was doing,
 for whoever works on the serf; your own app also notes it in your serf's log (`~/.local/state/jev/<time>/`).
 
+**On a server,** the open orders and the running project are kept per world in `~/.local/state/jev/worlds/` (or
+`$JEV_STATE_DIR/worlds/`) and carry on when the app restarts. While nobody is connected the serf waits, and its time
+limits wait with it.
+
+**Bob's Adjustable Inserters:** with that mod, a server's serf sets fast and bulk inserters to reach further, as far as
+its techs are researched, and doesn't build long-handed ones.
+
 Opus and Sonnet run through the local Claude Code login (the Agent SDK). Jev, TypeSafe's model, did Sonnet's part
 until 2026-11-01; `lab/` holds the question tests from then.
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 
 from .quick_reader import QuickReader, noul
+from .reach import moved
 from .world import World
 
 # an order for more of the same says so in words ("two more like that", "do that again", "dupe that", "x3"); without
@@ -63,6 +64,8 @@ def entry(e: dict) -> dict:
         d["recipe"] = e["r"]
     if e.get("ug"):
         d["type"] = e["ug"]
+    if e.get("t") == "inserter" and e.get("pk") and e.get("dp"):  # set to reach further, maybe (jev/reach.py)
+        d["pickup"], d["drop"] = list(e["pk"]), list(e["dp"])
     return d
 
 
@@ -78,7 +81,7 @@ def built_by(w: World, box: tuple, me: str) -> list[dict]:
 
 
 def shifted(ents: list[dict], d: tuple) -> list[dict]:
-    return [{**e, "x": e["x"] + d[0], "y": e["y"] + d[1]} for e in ents]
+    return [moved(e, d[0], d[1]) for e in ents]
 
 
 async def read_order(jev: QuickReader, order: str) -> float:

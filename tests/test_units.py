@@ -2055,6 +2055,174 @@ def test_gamestate():
           == {"a": 35.3, "b": 2, "e": 0})
 
 
+def test_reach():
+    from jev.lint import lint
+    from jev.quickcopy import entry, shifted
+    from jev.reach import Reach
+    from jev.steps import expand, plan_needs
+    names = {"inserter", "fast-inserter", "bulk-inserter", "long-handed-inserter"}
+    rc = Reach(3, True, False, names, True)
+    long = {"name": "long-handed-inserter", "x": 0.5, "y": 0.5, "direction": "north"}
+    q, w = rc.fit(long)
+    check("reach: a long-handed inserter becomes a fast one with the same two tiles", w is None and q == {
+        "name": "fast-inserter", "x": 0.5, "y": 0.5, "direction": "north", "_set": {"pk": [0.0, -2.0], "dp": [0.0, 2.2]}}, q)
+    check("reach: without the mod nothing changes", Reach().fit(long) == (long, None) and Reach().words() == "")
+    q, w = rc.fit({"name": "bulk-inserter", "x": 0.5, "y": 0.5, "pickup": [0.5, 3.5], "drop": [0.5, -0.5]})
+    check("reach: the two tiles asked for", w is None and q["direction"] == "south"
+          and q["_set"] == {"pk": [0.0, 3.0], "dp": [0.0, -1.2]}, q)
+    q, w = rc.fit({"name": "inserter", "x": 0.5, "y": 0.5, "pickup": [0.5, 1.5], "drop": [0.5, -0.5]})
+    check("reach: an ordinary inserter's two tiles need no setting", w is None and "_set" not in q, q)
+    bad = [rc.fit({"name": "fast-inserter", "x": 0.5, "y": 0.5, "pickup": p, "drop": [0.5, -0.5]})[1]
+           for p in ([0.5, 4.5], [2.5, 1.5], [0.5, 0.5])]
+    check("reach: only what's researched (3 tiles, straight or diagonal)", all(bad) and rc.fit(
+        {"name": "fast-inserter", "x": 0.5, "y": 0.5, "pickup": [2.5, 2.5], "drop": [0.5, -0.5]})[1] is None, bad)
+    one = rc.fit({"name": "inserter", "x": 0.5, "y": 0.5, "drop": [2.5, 0.5]})[0]
+    check("reach: naming only the machine it drops into is its own reach that way", "_set" not in one
+          and one["direction"] == "west", one)
+    scanned = {"n": "fast-inserter", "t": "inserter", "x": 4.5, "y": 0.5, "d": "north", "pk": [4.5, -1.5], "dp": [4.5, 2.7]}
+    cp = rc.fit(shifted([entry(scanned)], (10, 0))[0])[0]
+    check("reach: a copied inserter keeps its setting", cp["_set"] == {"pk": [0.0, -2.0], "dp": [0.0, 2.2]}, cp)
+    rep = expand([{"repeat": 2, "dx": 3, "dy": 0, "entities": [{"name": "fast-inserter", "x": 0.5, "y": 0.5,
+                                                               "pickup": [0.5, -1.5], "drop": [0.5, 1.5]}]}])
+    check("reach: repeats shift the tiles too", rep[1]["pickup"] == [3.5, -1.5] and rep[1]["drop"] == [3.5, 1.5], rep)
+    check("reach: fast inserters are fetched instead", rc.needs(plan_needs([{"do": "ghosts", "entities": [long] * 3}]))
+          .get("fast-inserter") == 3)
+    w0 = World({"center": [0, 0], "radius": 10, "ents": [
+        {"u": 1, "n": "iron-chest", "t": "container", "x": 0.5, "y": -2.5},
+        {"u": 2, "n": "iron-chest", "t": "container", "x": 0.5, "y": 1.5}]})
+
+    def probs(steps):
+        return [m for m in lint(steps, w0, None, {}, rc) if "no pole" not in m]
+    st = {"do": "place", "name": "fast-inserter", "x": 0.5, "y": 0.5, "pickup": [0.5, -2.5], "drop": [0.5, 1.5]}
+    gh = {"do": "ghosts", "entities": [{k: v for k, v in st.items() if k != "do"}]}
+    check("reach: the checker follows both tiles", not probs([st]) and not probs([gh])
+          and any("nothing" in m for m in probs([{**st, "pickup": [0.5, -1.5]}])), (probs([st]), probs([gh])))
+
+
+def test_heat_exchangers_need_no_coal():
+    import asyncio
+    from jev.game import Game
+    g = Game(None, "serf")
+    sc = {"surface": "gleba", "ents": [{"t": "boiler", "n": "heat-exchanger", "x": 1, "y": 1},
+                                       {"t": "boiler", "n": "boiler", "x": 5, "y": 1}],
+          "grids": [{"id": 1, "boilers": 2, "boilers_low_fuel": 2, "boilers_low_at": [[1, 1], [5, 1]]},
+                    {"id": 2, "boilers": 1, "boilers_low_fuel": 1, "boilers_low_at": [[1, 1]]}]}
+    out = asyncio.run(g._only_burning(sc))["grids"]
+    check("heat exchangers aren't low on fuel; a boiler still is", out[0]["boilers_low_at"] == [[5, 1]]
+          and out[0]["boilers_low_fuel"] == 1 and out[1]["boilers_low_fuel"] == 0, out)
+
+
+def test_play_clock():
+    from jev import game
+    g = game.Game(None, "serf", idle_when_empty=True)
+    real, t = game.time, [100.0]
+
+    class T:
+        monotonic = staticmethod(lambda: t[0])
+    game.time = T
+    try:
+        a = g.played()
+        t[0] += 10
+        g.empty = True
+        t[0] += 3600
+        b = g.played() - a
+        g.empty = True
+        g.empty = False
+        t[0] += 5
+        c = g.played() - a
+    finally:
+        game.time = real
+    check("play clock: stands still while nobody is connected", b == 10 and c == 15, (b, c))
+
+
+def test_project_survives_a_restart():
+    import asyncio
+    import tempfile
+    from types import SimpleNamespace
+    from jev import project
+    from jev.actor import Actor, Order
+    d = Path(tempfile.mkdtemp())
+
+    class G:
+        name, away, empty, tick, clock = "serf", False, False, 7_000_000, 0.0
+
+        def played(self):
+            return self.clock
+
+        async def cancel(self, *a, **k):
+            pass
+
+    def actor(g):
+        a = Actor(g, None, d, "serf", think=False)
+        a.thinker, a.project_file = SimpleNamespace(drop=lambda i: None), d / "project.json"
+        a.said = []
+
+        async def say(t):
+            a.said.append(t)
+
+        async def add_order(text, who):
+            o = Order(a.next_id, text, who, "plan", [], status="working")
+            a.next_id += 1
+            a.orders.append(o)
+            return o
+        a.say, a.add_order = say, add_order
+        return a
+
+    async def go():
+        real, reports = project.Project._decide, []
+
+        async def decide(self, report, when):
+            reports.append((when, report))
+            return {"order": "build the science block"} if len(reports) == 1 else {"finish": True, "done": True, "summary": "ok"}
+
+        async def nothing(self):
+            return None
+        project.Project._decide, probe = decide, project.Project._probe
+        project.Project._probe, audit = nothing, project.Project._audit
+        project.Project._audit = nothing
+        try:
+            g = G()
+            a = actor(g)
+            a.start_project("purple science 60/min", "nico")
+            await asyncio.sleep(0.05)
+            g.clock = 600.0
+            a.project.save()
+            a.project.task.cancel()  # the app goes down in the middle of its first order
+            await asyncio.gather(a.project.task, return_exceptions=True)
+            kept = json.loads((d / "project.json").read_text())
+            g2 = G()
+            g2.tick += 60 * 3600 * 9  # even hours of play later
+            g2.empty = True
+            b = actor(g2)
+            pr = b.resume_project()
+            await asyncio.sleep(0.05)
+            idle = len(reports)  # nobody connected: no turn yet
+            g2.empty = False
+            await asyncio.wait_for(pr.task, 5)
+            new_map = actor(SimpleNamespace(name="serf", tick=5000, away=False))
+            (d / "project.json").write_text(json.dumps(kept))
+            return kept, pr, idle, reports, (d / "project.json"), new_map.resume_project(), b
+        finally:
+            project.Project._decide, project.Project._probe, project.Project._audit = real, probe, audit
+    kept, pr, idle, reports, f, other, b = asyncio.run(go())
+    check("project: written down while it runs", kept["goal"] == "purple science 60/min" and kept["running"]["text"].endswith(
+        "build the science block"), kept)
+    check("project: carried on after a restart, its order reported as cut off", len(reports) == 2 and reports[1][0] == "+10m"
+          and "cut off by a restart" in reports[1][1] and "orders given: 1" in reports[1][1], reports)
+    check("project: waits while nobody is connected", idle == 1, idle)
+    check("project: not resumed in a new world", other is None)
+
+    async def stopped():
+        a = actor(G())
+        a.start_project("x", "nico")
+        await asyncio.sleep(0.01)
+        there = f.exists()
+        a.project.stop("stopped by nico")
+        a.project.task.cancel()
+        return there and not f.exists()
+    check("project: a stopped one is not resumed", asyncio.run(stopped()))
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

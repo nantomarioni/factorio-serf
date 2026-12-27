@@ -18,6 +18,16 @@ SURFACE_OPS = {"query", "audit", "alerts", "vitals", "ghosts", "blockers", "diag
                "network", "find_space", "zone", "sources", "check", "belt_items", "progress", "calc", "tags"}
 
 
+BURNERS = """
+local s, out = storage.agents[A.agent].char.surface, {}
+for i, p in ipairs(A.at) do
+  local e = s.find_entities_filtered { type = "boiler", position = p, radius = 0.5 }[1]
+  out[i] = not e or e.burner ~= nil
+end
+return out
+"""
+
+
 GPS = re.compile(r"\[gps=\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\]")  # [gps=x,y]: no planet named
 
 
@@ -32,13 +42,38 @@ def serf_name(asked: str | None, player: str, taken: set[str]) -> str:
     return f"{base}-serf{int(time.time()) % 10000}"
 
 
+def played(g) -> float:
+    """Seconds of play so far: a clock that stands still while the game does (nobody connected). For limits on work
+    in the game; the wall clock ran a project's 45-minute order out while its player was asleep."""
+    f = getattr(g, "played", None)
+    return f() if f else time.monotonic()
+
+
+async def awake(g, stop=None) -> None:
+    """Return once someone is connected (at once if they are, or when stop() says so)."""
+    while getattr(g, "empty", False) and not (stop and stop()):
+        await asyncio.sleep(1)
+
+
+async def play_sleep(g, secs: float, stop=None) -> None:
+    """Sleep `secs` of play."""
+    end = played(g) + secs
+    while not (stop and stop()):
+        left = end - played(g)
+        if left <= 0:
+            return
+        await asyncio.sleep(min(left, 2.0) if not getattr(g, "empty", False) else 1.0)
+
+
 class Game:
     def __init__(self, crew: Crew, name: str = "serf", poll_secs: float = 0.25, idle_when_empty: bool = False):
         self.crew, self.name, self.poll_secs = crew, name, poll_secs
         # Nobody connected: a server that auto-pauses still runs a tick for each command it gets, so polling 4 times a
         # second kept an empty live world moving at ~4 ticks/s, biters included. With idle_when_empty the app polls
         # every 5 s and its board, todo and watch loops rest until someone joins.
-        self.idle_when_empty, self.empty = idle_when_empty, False
+        self.idle_when_empty = idle_when_empty
+        self._empty_since: float | None = None
+        self._paused = 0.0
         self.players: int | None = None
         self.chat: asyncio.Queue = asyncio.Queue()
         self.events: asyncio.Queue = asyncio.Queue()
@@ -49,10 +84,28 @@ class Game:
         self.last_poll = 0.0
         self.away = False  # a player sent the character away (/serf leave); /serf join brings it back
         self.surface: str | None = None  # the character's planet, from its last self report or hop
+        self._burns: dict = {}  # (surface, x, y) of a boiler the mod called low -> it burns fuel
         # a player's own app (UDP): that player's name and this app's client id ("p<index>"), from the first poll;
         # None over RCON, where the app may serve anyone
         self.you: str | None = None
         self.client: str | None = None
+
+    @property
+    def empty(self) -> bool:
+        return self._empty_since is not None
+
+    @empty.setter
+    def empty(self, on: bool) -> None:
+        now = time.monotonic()
+        if on and self._empty_since is None:
+            self._empty_since = now
+        elif not on and self._empty_since is not None:
+            self._paused += now - self._empty_since
+            self._empty_since = None
+
+    def played(self) -> float:
+        now = time.monotonic()
+        return now - self._paused - (now - self._empty_since if self._empty_since is not None else 0.0)
 
     @classmethod
     async def connect(cls, host: str, port: int, password: str, name: str = "serf") -> "Game":
@@ -76,6 +129,8 @@ class Game:
         d = await self.call("poll")  # start the feed now: no stale chat
         if isinstance(d, dict):
             self.you, self.client = d.get("you"), d.get("client")
+            self.tick = d.get("tick", self.tick)
+            self.empty = self.idle_when_empty and d.get("players") == 0
         self._task = asyncio.create_task(self._poll_loop())
 
     async def spawn(self, **spawn_args) -> None:
@@ -204,7 +259,7 @@ class Game:
 
     async def _wait_run(self, jid: int, op, timeout: float, queue_timeout: float | None) -> dict:
         qcap = queue_timeout if queue_timeout is not None else max(timeout, self.QUEUE_WAIT)
-        t0 = time.monotonic()
+        t0 = self.played()
         ran = None  # how long the mod says our job has been running
         ahead: dict = {}
         last_craft = None  # the crafting queue at the last extension
@@ -214,7 +269,7 @@ class Game:
                 return r
             st = await self._job_state(jid)
             if st is None:  # couldn't ask; fall back to wall-clock time since queueing
-                if time.monotonic() - t0 > qcap + timeout:
+                if self.played() - t0 > qcap + timeout:
                     break
                 continue
             if st.get("running"):
@@ -232,7 +287,7 @@ class Game:
                             "msg": f"timed out after {timeout:.0f}s"}
             else:
                 ahead = st.get("ahead") or ahead
-                if time.monotonic() - t0 >= qcap:
+                if self.played() - t0 >= qcap:
                     await self.cancel(f"{op} waited too long in the queue", job=jid)
                     what = ahead.get("what") or ahead.get("op") or "other jobs"
                     behind = f"job {ahead.get('id')} ({what}, running {ahead.get('secs', '?')}s)" if ahead else what
@@ -291,7 +346,39 @@ class Game:
             kw["tiles"] = True
         if center is not None:
             kw["center"] = list(center)
-        return await self.call("scan", timeout=30, **kw)
+        sc = await self.call("scan", timeout=30, **kw)
+        return await self._only_burning(sc) if isinstance(sc, dict) else sc
+
+    async def _only_burning(self, sc: dict) -> dict:
+        """Heat exchangers are boilers to the game, but burn nothing: the mod reports them as low on fuel, and the serf
+        walked off with coal for them every minute (27 Dec 2026). Take them out of the low ones."""
+        for g in sc.get("grids") or []:
+            at = g.get("boilers_low_at") if isinstance(g, dict) else None
+            if not at:
+                continue
+            new = [b for b in at if (self.surface, b[0], b[1]) not in self._burns]
+            if new:
+                names = {(e["x"], e["y"]): e.get("n") for e in sc.get("ents") or [] if e.get("t") == "boiler"}
+                ask = []
+                for b in new:
+                    n = names.get((b[0], b[1]))
+                    if n in ("boiler", "heat-exchanger"):
+                        self._burns[(self.surface, b[0], b[1])] = n == "boiler"
+                    else:
+                        ask.append(b)
+                if ask and hasattr(self.crew, "rcon"):  # out of view: ask the game (RCON only)
+                    try:
+                        from .gamestate import look
+                        r = await look(self, BURNERS, agent=self.name, at=ask)
+                        for b, burns in zip(ask, r):
+                            self._burns[(self.surface, b[0], b[1])] = bool(burns)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("couldn't ask which boilers burn fuel: %r", e)
+            keep = [b for b in at if self._burns.get((self.surface, b[0], b[1]), True)]
+            if len(keep) < len(at):
+                g["boilers_low_at"] = keep
+                g["boilers_low_fuel"] = max(0, int(g.get("boilers_low_fuel") or 0) - (len(at) - len(keep))) if keep else 0
+        return sc
 
     async def eval(self, code: str):
         return (await self.call("eval", code=code, timeout=60)).get("result")

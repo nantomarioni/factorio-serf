@@ -17,7 +17,8 @@ import math
 import re
 import time
 
-from .game import Game
+from . import reach
+from .game import Game, awake, play_sleep, played
 from .world import fmt_xy, grid_live
 
 log = logging.getLogger("jev.steps")
@@ -111,7 +112,7 @@ def expand(entities: list) -> list[dict]:
             inner = expand(e.get("entities") or [])
             for k in range(min(n, 200)):
                 for x in inner:
-                    out.append({**x, "x": float(x["x"]) + dx * k, "y": float(x["y"]) + dy * k})
+                    out.append(reach.moved(x, dx * k, dy * k))
         elif "line" in e:
             f, t = e.get("from"), e.get("to")
             try:
@@ -295,6 +296,10 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             log.warning("pole choice failed: %r", e)
         return small
+
+    async def reach_now(self) -> reach.Reach:
+        self._reach = await reach.read(self.g, getattr(self, "_reach", None))
+        return self._reach
 
     async def refresh_inventory(self) -> dict:
         try:
@@ -632,6 +637,7 @@ class Runner:
         fn = getattr(self, f"_do_{d}", None)
         if fn is None:
             return {"ok": False, "msg": f"unknown step op {d!r}"}
+        await awake(self.g, self.abort)  # nobody connected: the game stands still, so the work does too
         try:
             return await fn(step)
         except Exception as e:  # noqa: BLE001
@@ -653,6 +659,22 @@ class Runner:
         return await self._act({"op": "set_recipe", "x": p[0], "y": p[1], "recipe": s["recipe"]})
 
     async def _do_place(self, s):
+        p = _xy(s)
+        if s.get("name") in reach.INSERTERS:
+            fit, wrong = (await self.reach_now()).fit({**s, "x": p[0], "y": p[1]})
+            if wrong:
+                return {"ok": False, "msg": wrong}
+            if fit.get("_set") or fit["name"] != s["name"]:
+                r = await self._place({k: v for k, v in fit.items() if k != "_set"})
+                if r.get("ok") and fit.get("_set"):
+                    if not await reach.apply(self.g, [fit]):
+                        return {"ok": False, "msg": f"placed the {fit['name']}, but couldn't set where it takes from and drops"}
+                    at, to = ([fit[k] + fit["_set"][j][i] for i, k in enumerate("xy")] for j in ("pk", "dp"))
+                    r["msg"] = f"placed {fit['name']}, set to take from {fmt_xy(at)} and drop at {fmt_xy(to)}"
+                return r
+        return await self._place(s)
+
+    async def _place(self, s):
         p = _xy(s)
         item = PLACE_ITEM.get(s["name"], s["name"])
         r = await self.ensure(item, 1)
@@ -1015,6 +1037,9 @@ class Runner:
         direction, recipe and the items on a belt): everything upgradable within `radius` of x,y, or one belt line
         (line=[x,y], a tile of it). `into` names the new tier; `only` limits it to one old name."""
         mp = upgrade_map(str(s.get("into") or ""))
+        rc = await self.reach_now()
+        if s.get("into") == "fast-inserter" and rc.on:
+            mp[reach.LONG] = "fast-inserter"  # keeps its two tiles, moves twice as fast
         only = s.get("only")
         if isinstance(only, str):
             only = [only]
@@ -1092,6 +1117,10 @@ class Runner:
             if r.get("ok"):
                 done += 1
                 inv[new] = inv.get(new, 0) - 1
+                if e["n"] in reach.INSERTERS and rc.on and e.get("pk") and e.get("dp"):
+                    fit, _ = rc.fit({"name": e["n"], "x": e["x"], "y": e["y"], "pickup": e["pk"], "drop": e["dp"]})
+                    if fit.get("_set") and not await reach.apply(self.g, [{**fit, "name": new}]):
+                        failed.append(f"{new} at {e['x']:g},{e['y']:g}: its reach couldn't be set")
             else:
                 failed.append(f"{e['n']} at {e['x']:g},{e['y']:g}: {str(r.get('msg'))[:100]}")
         msg = f"upgraded {done} of {len(todo)}"
@@ -1204,7 +1233,7 @@ class Runner:
         if not tech:
             return {"ok": False, "msg": "wait_research needs tech"}
         mins = min(float(s.get("minutes", 15)), 30)
-        t0 = time.time()
+        t0 = played(self.g)
         queued = False
         while True:
             q = await self.g.call("query", what="tech", name=tech)
@@ -1213,7 +1242,7 @@ class Runner:
             if q.get("researched"):
                 if isinstance(self.recipes, dict):
                     self.recipes.update(q.get("unlocks") or {})  # usable now: crafting checks see them
-                return {"ok": True, "msg": f"{tech} is researched (waited {time.time() - t0:.0f} s)"}
+                return {"ok": True, "msg": f"{tech} is researched (waited {played(self.g) - t0:.0f} s)"}
             if not q.get("current") and not q.get("queued") and not queued:
                 queued = True
                 r = await self._do_research({"tech": tech})
@@ -1221,7 +1250,7 @@ class Runner:
                     return {"ok": False, "msg": f"{tech} isn't researching and couldn't be queued: {r.get('msg')}"}
             if self.abort and self.abort():
                 return {"ok": False, "msg": "cancelled", "cancelled": True}
-            if time.time() - t0 > mins * 60:
+            if played(self.g) - t0 > mins * 60:
                 return {"ok": False, "msg": f"{tech} still at {100 * float(q.get('progress') or 0):.0f}% after "
                                            f"{mins:.0f} min: the labs need packs (or more labs)"}
             await asyncio.sleep(10)
@@ -1251,7 +1280,7 @@ class Runner:
         return {"ok": False, "msg": first_msg or "no lab tech available with those packs"}
 
     async def _do_wait(self, s):
-        await asyncio.sleep(min(float(s.get("seconds", 5)), 120))
+        await play_sleep(self.g, min(float(s.get("seconds", 5)), 120), self.abort)
         return {"ok": True, "msg": f"waited {s.get('seconds', 5)}s"}
 
     async def _do_say(self, s):
@@ -1392,18 +1421,18 @@ class Runner:
         r = await self._act({"op": "configure", "self": True, "requests": want}, timeout=30)
         if not r.get("ok"):
             return r
-        t0 = time.time()
+        t0 = played(self.g)
         deadline = t0 + min(float(s.get("wait") or 90), 600)
         inv, last, last_gain = before, dict(before), t0
-        while time.time() < deadline:
+        while played(self.g) < deadline:
             await asyncio.sleep(3)
             inv = await self.refresh_inventory()
             if all(inv.get(k, 0) >= n for k, n in want.items()):
                 break
             if any(inv.get(k, 0) > last.get(k, 0) for k in want):
-                last, last_gain = dict(inv), time.time()
-            elif time.time() - last_gain > (30 if last_gain > t0 else 60):
-                notes.append(f"nothing arrived for {time.time() - last_gain:.0f} s, so it stopped waiting")
+                last, last_gain = dict(inv), played(self.g)
+            elif played(self.g) - last_gain > (30 if last_gain > t0 else 60):
+                notes.append(f"nothing arrived for {played(self.g) - last_gain:.0f} s, so it stopped waiting")
                 break
         await self._act({"op": "configure", "self": True, "requests": {}}, timeout=30)
         got = {k: inv.get(k, 0) - before.get(k, 0) for k in items}
@@ -1477,9 +1506,18 @@ class Runner:
                 q["recipe"] = e["recipe"]
             if e.get("type") in ("input", "output"):
                 q["type"] = e["type"]
+            for k in ("pickup", "drop"):
+                if e.get(k) and q["name"] in reach.INSERTERS:
+                    q[k] = e[k]
             ents.append(q)
         if not ents:
             return {"ok": False, "msg": "ghosts needs entities"}
+        fitted = ents
+        if any(e["name"] in reach.INSERTERS for e in ents):
+            fitted, wrong = (await self.reach_now()).fit_all(ents)
+            if wrong:
+                return {"ok": False, "msg": "; ".join(wrong[:4])}
+            ents = [{k: v for k, v in e.items() if k not in ("_set", "pickup", "drop")} for e in fitted]
         xs = [e["x"] for e in ents]
         ys = [e["y"] for e in ents]
         cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
@@ -1489,15 +1527,20 @@ class Runner:
             if todo:
                 r = await self._act({"op": "blueprint", "entities": todo})
                 s["_unplaced"] = unplaced(todo, r)
-            return ghost_result(await self._do_build_ghosts({"x": cx, "y": cy, "radius": rad}), s)
+            await reach.apply(self.g, fitted)
+            b = await self._do_build_ghosts({"x": cx, "y": cy, "radius": rad})
+            await reach.apply(self.g, fitted)
+            return ghost_result(b, s)
         r = await self._act({"op": "blueprint", "entities": ents})
         if not r.get("ok"):
             return r
         s["_laid"] = True
         s["_unplaced"] = unplaced(ents, r)
         placed = r.get("ghosts")
+        await reach.apply(self.g, fitted)  # on the ghosts, so whoever builds them gets it right (robots too)
         await self.stock(r.get("needs") or {})
         b = await self._do_build_ghosts({"x": cx, "y": cy, "radius": rad})
+        await reach.apply(self.g, fitted)  # one that was placed anew instead of from its ghost
         for t in turns(r):  # same piece, other direction: turn it, as placing over it would
             tr = await self._do_rotate(t)
             if not tr.get("ok"):

@@ -107,8 +107,10 @@ def plan_points(steps: list[dict]) -> list[tuple[float, float]]:
     return pts
 
 
-def lint(steps: list[dict], w: World, available: set[str] | None = None, recipes: dict | None = None) -> list[str]:
-    """Problems with the plan, as short sentences (empty = looks fine)."""
+def lint(steps: list[dict], w: World, available: set[str] | None = None, recipes: dict | None = None,
+         reach=None) -> list[str]:
+    """Problems with the plan, as short sentences (empty = looks fine). `reach`: what inserters can be set to here
+    (jev/reach.py), None or off for the game's own."""
     out: list[str] = []
     recipes = recipes or {}
     occ: dict[tuple[int, int], str] = {}
@@ -121,6 +123,13 @@ def lint(steps: list[dict], w: World, available: set[str] | None = None, recipes
     starts: list[tuple[int, str, tuple[float, float], set]] = []  # belt lines laid from a tile: (step, op, from, belts before)
 
     def add(name, x, y, direction=None, pickup=None, drop=None, recipe=None, src="place"):
+        custom = None
+        if reach and reach.on and name in INSERTERS:
+            fit, wrong = reach.fit({"name": name, "x": x, "y": y, "direction": direction, "pickup": pickup, "drop": drop})
+            if wrong:
+                out.append(wrong)
+            elif fit.get("_set") or fit["name"] != name:
+                name, direction, custom = fit["name"], fit.get("direction"), fit.get("_set")
         wdt, hgt = size_of(name, direction)
         tl = tiles_of(x, y, wdt, hgt)
         # alignment: odd sizes sit at .5, even sizes at integers
@@ -139,9 +148,12 @@ def lint(steps: list[dict], w: World, available: set[str] | None = None, recipes
         for t in tl:
             occ[t] = name
         e = {"name": name, "x": x, "y": y, "dir": direction, "pickup": pickup, "drop": drop, "recipe": recipe,
-             "tiles": tl, "src": src}
+             "tiles": tl, "src": src, "custom": custom}
         planned.append(e)
         return e
+
+    def tiles_set(e):  # a layout entry's own pickup and drop count only where inserters can be set
+        return (e.get("pickup"), e.get("drop")) if reach and reach.on else (None, None)
 
     for i, s in enumerate(steps):
         d = s.get("do")
@@ -154,7 +166,7 @@ def lint(steps: list[dict], w: World, available: set[str] | None = None, recipes
             elif d == "ghosts":
                 from .steps import expand
                 for e in expand(s.get("entities") or []):
-                    add(e["name"], float(e["x"]), float(e["y"]), e.get("direction"), None, None, e.get("recipe"),
+                    add(e["name"], float(e["x"]), float(e["y"]), e.get("direction"), *tiles_set(e), e.get("recipe"),
                         src="ghosts")
             elif d == "design":
                 from .library import place_design
@@ -162,7 +174,7 @@ def lint(steps: list[dict], w: World, available: set[str] | None = None, recipes
                 if ents is None:
                     out.append(f"step {i + 1}: no saved design {s.get('name')!r}")
                 for e in ents or []:
-                    add(e["name"], float(e["x"]), float(e["y"]), e.get("direction"), None, None, e.get("recipe"),
+                    add(e["name"], float(e["x"]), float(e["y"]), e.get("direction"), *tiles_set(e), e.get("recipe"),
                         src="design")
             elif d == "row":
                 from .rowgen import DIRS as RD, row_entities
@@ -317,7 +329,10 @@ def lint(steps: list[dict], w: World, available: set[str] | None = None, recipes
                            "nothing: it stops after one item. Put the chest, furnace or belt on that tile, or turn it")
         if n in INSERTERS:
             reach = 2 if n == "long-handed-inserter" else 1
-            if e["pickup"]:
+            if e["custom"]:
+                pk, dp = ((math.floor(e["x"] + e["custom"][k][0]), math.floor(e["y"] + e["custom"][k][1]))
+                          for k in ("pk", "dp"))
+            elif e["pickup"]:
                 pk = (math.floor(e["pickup"][0]), math.floor(e["pickup"][1]))
                 ex, ey = math.floor(e["x"]), math.floor(e["y"])
                 dp = (2 * ex - pk[0], 2 * ey - pk[1])

@@ -25,7 +25,7 @@ from typing import Awaitable, Callable
 from . import craft, decide, quickbuild
 from .project import OBVIOUS, Project
 from .fastpaths import FastPaths
-from .game import Game
+from .game import Game, play_sleep
 from .lint import lint, plan_points
 from .steps import Runner, describe, parse_missing, plan_needs, resolve_refs, step_end
 from .advisor import Advisor, asked, for_chat, for_window
@@ -203,6 +203,7 @@ class Actor(FastPaths):
         # the open orders, kept across a restart of this app (live testing restarts it for each fix: the queue and the
         # running order were lost every time)
         self.orders_path: Path | None = None
+        self.project_file: Path | None = None  # the running project, the same way
         self._orders_saved = None
 
     # ------------------------------------------------------------------ logging / chat
@@ -424,7 +425,26 @@ class Actor(FastPaths):
         self.wake.set()
         return o
 
-    def start_project(self, goal: str, speaker: str) -> str:
+    def world_age(self, d: dict, limit: float) -> bool:
+        """Is what was saved in d still about this world now: at most `limit` seconds of play ago (the game's own
+        clock: a night with the server empty doesn't count), and not from a later game (a new world, an old save)?"""
+        tick = getattr(self.g, "tick", 0)
+        if d.get("tick") and tick:
+            return -4 * 3600 <= (tick - d["tick"]) / 60 <= limit
+        return time.time() - float(d.get("saved") or 0) <= limit
+
+    def resume_project(self) -> Project | None:
+        """The project that was running when the app last stopped (an update, a new pod), carried on."""
+        d = Project.saved(self.project_file)
+        if not d or not self.thinker or not self.allow_projects or not self.world_age(d, 1e9):
+            return None
+        if self.project and self.project.active:
+            return None
+        self.log({"kind": "project_resume", "goal": d["goal"], "speaker": d["speaker"]})
+        self.start_project(d["goal"], d["speaker"], resumed=d)
+        return self.project
+
+    def start_project(self, goal: str, speaker: str, resumed: dict | None = None) -> str:
         if self.project and self.project.active:
             return f"a project is already running ({self.project.goal[:120]}); it carries on"
         if not self.thinker:
@@ -432,7 +452,10 @@ class Actor(FastPaths):
         if not self.allow_projects:
             return "refused: projects are off here; plan it as an order (in parts with more=true if it's big)"
         self.project = Project(self, goal, speaker, self.project_dir, effort=self.project_effort,
-                               deadline=self.project_deadline, style=getattr(self, "project_style", "player"))
+                               deadline=self.project_deadline, style=getattr(self, "project_style", "player"),
+                               keep=self.project_file)
+        if resumed:
+            self.project.resume(resumed)
         self.projects.append(self.project)
         self.project.task = asyncio.create_task(self._run_project(self.project))
         self.log({"kind": "project_start", "goal": goal, "speaker": speaker})
@@ -445,6 +468,7 @@ class Actor(FastPaths):
             log.exception("project failed")
             self.log({"kind": "error", "where": "project", "error": repr(e)})
             pr.status = "given_up"
+            pr.save()  # not resumed after a restart: it would crash again
             st = "crashed"
         self.log({"kind": "project_end", "goal": pr.goal, "status": st, "summary": pr.summary, "turns": pr.turns,
                   "usd": round(pr.usd, 3), "orders": len(pr.orders)})
@@ -466,6 +490,7 @@ class Actor(FastPaths):
                                    "in it yet (mine rocks by hand; ask players what places are for).")
         except Exception:  # noqa: BLE001
             pass
+        await self.runner.reach_now()
         if self.thinker:
             await self.thinker.start()
         self.load_state()
@@ -480,6 +505,9 @@ class Actor(FastPaths):
             self.wake.set()
             await self.say("back after an update; picking up " + ", ".join(f"#{o.id} {brief(o.text, 40)}"
                                                                          for o in resumed[:4]))
+        kept = self.resume_project()
+        if kept:
+            await self.say(f"back after an update; carrying on with the project: {brief(kept.goal, 120)}")
         self.log({"kind": "start", "recipes": len(self.recipes), "items": len(self.items),
                   "kept": {"fuelled": len(self.fuelled), "stocked": len(self.stocked), "watches": len(self.watches)}})
 
@@ -502,8 +530,8 @@ class Actor(FastPaths):
                  "history": [h[:600] for h in o.history[-2:]], "todo_id": o.todo_id, "todo_rank": o.todo_rank,
                  "speaker_at": list(o.speaker_at) if o.speaker_at else None}
                 for o in self.orders if o.status in ("new", "working", "thinking") and not o.project]
-        d = {"next_id": self.next_id, "saved": time.time(), "orders": keep}
-        key = json.dumps({**d, "saved": 0}, sort_keys=True, default=str)
+        d = {"next_id": self.next_id, "saved": time.time(), "tick": getattr(self.g, "tick", 0), "orders": keep}
+        key = json.dumps({**d, "saved": 0, "tick": 0}, sort_keys=True, default=str)
         if key == self._orders_saved:
             return
         try:
@@ -522,7 +550,7 @@ class Actor(FastPaths):
         except (OSError, ValueError) as e:
             self.log({"kind": "error", "where": "load_orders", "error": repr(e)})
             return []
-        if time.time() - float(d.get("saved") or 0) > max_age:
+        if not self.world_age(d, max_age):
             return []
         out = []
         for x in d.get("orders") or []:
@@ -1580,7 +1608,8 @@ class Actor(FastPaths):
                     recipes.update(q.get("unlocks") or {})
                 except Exception:  # noqa: BLE001
                     pass
-        return lint(plan.get("steps") or [], w, await self.available(on_belts), recipes)
+        return lint(plan.get("steps") or [], w, await self.available(on_belts), recipes,
+                    await self.runner.reach_now())
 
     async def available(self, extra: set[str] | None = None) -> set[str]:
         """Items the character can get: in storage, inventory or on nearby belts, or hand-craftable from those."""
@@ -1734,6 +1763,9 @@ class Actor(FastPaths):
 
     def _order_context(self, o: Order) -> str:
         parts = [self.mod_limits] if getattr(self, "mod_limits", "") else []
+        rc = getattr(self.runner, "_reach", None)
+        if rc and rc.words():
+            parts.append(rc.words())
         if o.focus:
             parts.append(f"The order points at {fmt_xy(o.focus)}" + (f" (and {', '.join(fmt_xy(p) for p in o.points[1:])})"
                                                                      if len(o.points) > 1 else "") + ".")
@@ -2081,7 +2113,7 @@ class Actor(FastPaths):
             steps = steps[:tail]
         done = []
         goal = plan.get("goal") or o.text
-        need = plan_needs(steps, pole=await self.runner.pick_pole(8))
+        need = (await self.runner.reach_now()).needs(plan_needs(steps, pole=await self.runner.pick_pole(8)))
         if need:
             await self.g.status(text="getting materials")
             fails = await self.runner.stock(need)
@@ -2242,7 +2274,7 @@ class Actor(FastPaths):
         if belt > 60:
             rounds = max(rounds, min(40, 4 + int((belt / 1.875 - waited) / 6)))
         for k in range(rounds):
-            await asyncio.sleep(6 if k else 4)
+            await play_sleep(self.g, 6 if k else 4, lambda: o.status == "cancelled")
             results = [(e, *await self._check(e)) for e in exp]
             bad = [msg for _, ok, msg in results if not ok]
             if not bad:

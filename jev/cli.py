@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
 import time
@@ -68,7 +69,14 @@ async def play(a) -> None:
     if a.model:
         actor.set_model(MODELS.get(a.model, a.model))
     if a.rcon and a.password_file:  # a server's serf: its open orders survive a restart of this app
-        actor.orders_path = Path(a.password_file).resolve().parent / f"{g.name}-orders.json"
+        # and its project: per world, so a new map starts clean
+        seed = (await g.call("ping")).get("seed", 0)
+        keep = Path(os.environ.get("JEV_STATE_DIR") or state.parent) / "worlds" / f"{seed}-{g.name}"
+        keep.mkdir(parents=True, exist_ok=True)
+        actor.orders_path, actor.project_file = keep / "orders.json", keep / "project.json"
+        actor.state_path = keep / "keepers.json"
+        if not os.environ.get("JEV_PROJECT_DIR"):
+            actor.project_dir = keep / "project"
     if a.capture:
         if not a.rcon:
             raise SystemExit("--capture needs --rcon (the save is the server's /server-save)")

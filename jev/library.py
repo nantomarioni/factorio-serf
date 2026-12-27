@@ -92,7 +92,7 @@ def save_design(name: str, entities: list[dict], note: str = "") -> str:
             q = {"name": e["name"], "x": float(e["x"]), "y": float(e["y"])}
         except (KeyError, TypeError, ValueError):
             return f"bad entity {e!r}: needs name, x, y"
-        for k in ("direction", "recipe"):
+        for k in ("direction", "recipe", "pickup", "drop"):
             if e.get(k):
                 q[k] = e[k]
         clean.append(q)
@@ -108,7 +108,8 @@ def place_design(name: str, x: float, y: float) -> list[dict] | None:
     if name not in ds:
         return None
     ax, ay = round(float(x)), round(float(y))
-    return [{**e, "x": e["x"] + ax, "y": e["y"] + ay} for e in ds[name]["entities"]]
+    from .reach import moved
+    return [moved(e, ax, ay) for e in ds[name]["entities"]]
 
 
 def playbooks() -> dict[str, dict]:

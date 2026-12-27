@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import progress
+from .game import awake, play_sleep, played
 from .thinker import TOOLS
 
 MODEL = "claude-opus-5-5"
@@ -137,7 +138,7 @@ OWN_TOOLS = [
 
 class Project:
     def __init__(self, actor, goal: str, speaker: str, workdir: Path, model: str = MODEL, effort: str | None = None,
-                 deadline: float | None = None, style: str = "player"):
+                 deadline: float | None = None, style: str = "player", keep: Path | None = None):
         self.actor, self.goal, self.speaker = actor, goal.strip(), speaker
         self.style = style if style in BUILD else "player"
         self.health = ""
@@ -151,7 +152,10 @@ class Project:
         self.turns = 0
         self.orders: list = []
         self.probes: list[dict] = []
-        self.t0 = time.time()
+        self.t0 = played(actor.g)  # time with the game standing still doesn't count
+        self.keep = keep  # where the running project is written down, for a restart of the app
+        self.given = 0  # orders given, those before a restart included
+        self.running: dict | None = None  # the order it waits for now
         self.heard: list[str] = []  # what players and the serf said, for the next report
         self.kept_research: list[str] = []  # techs the research keeper queued since the last report
         self.last: dict | None = None
@@ -173,9 +177,46 @@ class Project:
         self.heard.append(time.strftime("%H:%M ") + f"{who}: {text[:240]}")
         del self.heard[:-30]
 
+    def save(self) -> None:
+        """Write the project down: it carries on after a restart of the app (an update used to end it)."""
+        if not self.keep:
+            return
+        try:
+            if not self.active:
+                self.keep.unlink(missing_ok=True)
+                return
+            tmp = self.keep.with_suffix(".tmp")
+            tmp.write_text(json.dumps({
+                "goal": self.goal, "speaker": self.speaker, "saved": time.time(), "tick": getattr(self.actor.g, "tick", 0),
+                "played": played(self.actor.g) - self.t0, "given": self.given, "turns": self.turns, "usd": self.usd,
+                "last": self.last, "heard": self.heard, "running": self.running}, default=str))
+            tmp.replace(self.keep)
+        except OSError as e:
+            self._log({"kind": "error", "where": "save", "error": repr(e)})
+
+    @staticmethod
+    def saved(path: Path | None) -> dict | None:
+        try:
+            d = json.loads(path.read_text()) if path else None
+            return d if isinstance(d, dict) and d.get("goal") and d.get("speaker") else None
+        except (OSError, ValueError):
+            return None
+
+    def resume(self, d: dict) -> None:
+        self.t0 -= float(d.get("played") or 0)
+        self.given, self.turns, self.usd = int(d.get("given") or 0), int(d.get("turns") or 0), float(d.get("usd") or 0)
+        self.last, self.heard = d.get("last"), list(d.get("heard") or [])
+        r = d.get("running")
+        if r:
+            self.last = {"text": r["text"], "mins": max(0.0, (float(d.get("played") or 0) - float(r.get("at") or 0)) / 60),
+                         "outcome": "cut off by a restart of the app (not a failure: what it built so far stands, and "
+                                    "planned buildings may still be there as ghosts; look, then give the rest of it again)",
+                         "history": r.get("history") or []}
+
     def stop(self, why: str = "stopped") -> None:
         if self.status == "running":
             self.status, self.summary = "stopped", why
+            self.save()
         self._stop.set()
 
     @property
@@ -194,6 +235,7 @@ class Project:
         g = self.actor.g
         while self.active:
             await self._sleep(self.RESEARCH_EVERY)
+            await awake(g, lambda: not self.active)
             if not self.active:
                 break
             try:
@@ -226,6 +268,7 @@ class Project:
     async def run(self) -> str:
         a = self.actor
         self._log({"kind": "start", "goal": self.goal, "speaker": self.speaker})
+        self.save()
         keeper = asyncio.create_task(self._keep_research())
         try:
             while self.active:
@@ -233,11 +276,12 @@ class Project:
                     self.status, self.summary = "out_of_time", "ran out of time"
                     break
                 await self._players_first()
+                await awake(a.g, lambda: not self.active)  # nobody connected: the game stands still, and so does this
                 if not self.active:
                     break
                 p = await self._probe()
                 self.health = await self._audit() if self.style == "player" else ""
-                when = f"+{int((time.time() - self.t0) / 60)}m"
+                when = f"+{int((played(a.g) - self.t0) / 60)}m"
                 try:
                     d = await self._decide(self._report(p), when)
                 except Exception as e:  # noqa: BLE001
@@ -258,14 +302,16 @@ class Project:
                     await self._run_order(d["order"])
                 else:
                     mins = max(1.0, min(30.0, float(d.get("wait") or 5)))
-                    await self._sleep(mins * 60)
+                    await play_sleep(a.g, mins * 60, lambda: not self.active)
                     self.last = {"text": f"(you waited {mins:.0f} min)", "outcome": "waited", "mins": mins}
+                self.save()
         finally:
             keeper.cancel()
             p = await self._probe()
             self._log({"kind": "end", "status": self.status, "summary": self.summary, "turns": self.turns,
                        "usd": round(self.usd, 3), "orders": len(self.orders),
                        "level": p.get("level") if p else None})
+        self.save()  # over: nothing to resume
         if self.status == "done":
             await a.say(f"project done: {self.summary}"[:300])
         elif self.status == "given_up":
@@ -320,23 +366,30 @@ class Project:
     async def _run_order(self, text: str) -> None:
         a = self.actor
         text = text if text.lower().startswith(f"@{a.name}") else f"@{a.name} {text}"
-        ts = time.time()
+        ts = played(a.g)
         o = await a.add_order(text, "project")
         o.project = self
         self.orders.append(o)
+        self.given += 1
+        self.running = {"text": text, "at": ts - self.t0, "history": []}
+        self.save()
         self._log({"kind": "order", "order": o.id, "text": text, "playbook": o.playbook})
         started = None  # the limit counts from when the order starts, not its time in the queue (30 Oct: an order
         # cancelled after 13.7 min of its own, 31 of them spent behind another)
         while o.status in ("new", "working", "thinking") and self.active:
             if started is None and o.status != "new":
-                started = time.time()
-            if started is not None and time.time() - started >= ORDER_LIMIT:
+                started = played(a.g)
+            if started is not None and played(a.g) - started >= ORDER_LIMIT:
                 break
             await self._sleep(5)
+            hist = [h[:400] for h in o.history[-2:]]
+            if hist != self.running["history"]:
+                self.running["history"] = hist
+                self.save()
         if o.status in ("new", "working", "thinking"):
             o.status = "cancelled"
             await a.g.cancel("project moved on")
-            outcome = (f"not finished after {(time.time() - (started or ts)) / 60:.0f} min (stopped)" if self.active
+            outcome = (f"not finished after {(played(a.g) - (started or ts)) / 60:.0f} min (stopped)" if self.active
                        else "stopped by a player")
             if a.thinker:
                 a.thinker.drop(o.id)
@@ -344,9 +397,11 @@ class Project:
             outcome = o.status
             if getattr(o, "asked", None):
                 outcome += f", but {a.name} asked: \"{o.asked[:400]}\" (answer it in your next order)"
-        self.last = {"text": text, "outcome": outcome, "mins": (time.time() - ts) / 60,
+        self.last = {"text": text, "outcome": outcome, "mins": (played(a.g) - ts) / 60,
                      "history": [h[:400] for h in o.history[-2:]]}
         self._log({"kind": "order_end", "order": o.id, **self.last})
+        self.running = None
+        self.save()
 
     STUCK_H = 2.0
 
@@ -360,14 +415,16 @@ class Project:
         except (OSError, ValueError):
             st = {}
         lv = p.get("level")
-        if st.get("level") != lv:
-            st = {"level": lv, "since": time.time()}
+        g = getattr(getattr(self, "actor", None), "g", None)
+        now, key = (g.tick / 60, "since_play") if getattr(g, "tick", 0) else (time.time(), "since")  # play, not wall time
+        if st.get("level") != lv or key not in st:
+            st = {"level": lv, key: now}
             try:
                 path.write_text(json.dumps(st))
             except OSError:
                 pass
             return ""
-        hours = (time.time() - float(st.get("since") or time.time())) / 3600
+        hours = (now - float(st[key])) / 3600
         if hours < self.STUCK_H:
             return ""
         return (f"The world has been at milestone {lv} for {hours:.1f} hours. If the same blockers keep coming back, "
@@ -392,8 +449,8 @@ class Project:
                 "yet, worth replacing with a belt or inserter feed when it matters):\n" + "\n".join(out))
 
     def _report(self, p: dict | None) -> str:
-        mins = (time.time() - self.t0) / 60
-        lines = [f"The project has run {mins:.0f} min; orders given: {len(self.orders)}."]
+        mins = (played(self.actor.g) - self.t0) / 60
+        lines = [f"The project has run {mins:.0f} min; orders given: {self.given}."]
         if self.deadline:
             lines[0] += (f" This session ends in {(self.deadline - time.time()) / 60:.0f} min; the world is saved then "
                          "and you carry on in the next one with your journal, so don't finish the project because "
@@ -481,6 +538,10 @@ class Project:
         if names:
             system += ("\nThe serf's planner has game-tested blocks it builds exactly (so an order that one of them covers, "
                        "fed by belts or pipes, is a safe size): " + ", ".join(names) + ".\n")
+        rc = getattr(getattr(self.actor, "runner", None), "_reach", None)
+        if rc and rc.words():
+            system += (f"\nInserters here can be set to reach up to {rc.tiles} tiles (a mod), and the serf's planner does "
+                       "that: don't ask for long-handed inserters, say which belt feeds what.\n")
         from .library import playbooks
         books = playbooks()
         if books:
