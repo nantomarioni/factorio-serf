@@ -2222,6 +2222,25 @@ def test_project_survives_a_restart():
         return there and not f.exists()
     check("project: a stopped one is not resumed", asyncio.run(stopped()))
 
+    async def waits():
+        real = project.Project._decide
+
+        async def decide(self, report, when):
+            return {"wait": 4, "why": "the labs need packs"}
+        project.Project._decide, probe = decide, project.Project._probe
+        project.Project._probe = project.Project._audit = lambda self: asyncio.sleep(0)
+        try:
+            a = actor(G())
+            a.start_project("x", "nico")
+            await asyncio.sleep(0.05)
+            a.project.task.cancel()
+            return a.said
+        finally:
+            project.Project._decide, project.Project._probe, project.Project._audit = real, probe, audit0
+    audit0 = project.Project._audit
+    said = asyncio.run(waits())
+    check("project: a wait is said in chat, with its reason", said == ["waiting 4 min: the labs need packs"], said)
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

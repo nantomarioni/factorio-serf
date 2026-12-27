@@ -60,6 +60,9 @@ starved machine: it walks the line and names the break; have that mended rather 
 - Each turn: look as much as you need (a few tool calls), note anything worth remembering (the plan, where things \
 are, what failed and why), then end with exactly one of give_order, wait or finish. {name} works on an order until \
 it's done or failed; then you get the next turn.
+- {name} standing still is lost time. Only wait when there is truly nothing else to order: while a new build fills or \
+research runs, give the next order the goal needs (somewhere else in the base), and check the earlier build in a later \
+turn's report. Players see the reason you give for a wait in chat.
 - Players may also give {name} orders or say things; they're in the report. Players come first: fit your plan \
 around what they ask.
 - When a run of orders got a sub-goal done cleanly, save it with save_playbook so later projects can reuse it.
@@ -114,9 +117,12 @@ OWN_TOOLS = [
                    "[gps=x,y] places. It works on it until done or failed.",
      {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}}, "required": ["text"]}),
     ("wait", "Let the factory run some minutes without a new order (ends your turn): research to finish, packs to "
-             "pile up, a new build to fill.",
-     {"type": "object", "properties": {"minutes": {"type": "number"}, "why": {"type": "string"}},
-      "required": ["minutes"]}),
+             "pile up. The serf stands still meanwhile, so only when no other order would help; a new build fills just "
+             "as well while it works elsewhere.",
+     {"type": "object", "properties": {"minutes": {"type": "number"},
+                                       "why": {"type": "string", "description": "a few plain words for the players' "
+                                               "chat: what you're waiting for, and why there's nothing else to do"}},
+      "required": ["minutes", "why"]}),
     ("note", "Write a line in the project journal (your memory between turns): the plan, where things are, what "
              "failed and why.",
      {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
@@ -302,6 +308,8 @@ class Project:
                     await self._run_order(d["order"])
                 else:
                     mins = max(1.0, min(30.0, float(d.get("wait") or 5)))
+                    why = " ".join(str(d.get("why") or "letting the factory run").split())  # else it looks stuck
+                    await a.say(f"waiting {mins:.0f} min: {why}"[:250])
                     await play_sleep(a.g, mins * 60, lambda: not self.active)
                     self.last = {"text": f"(you waited {mins:.0f} min)", "outcome": "waited", "mins": mins}
                 self.save()
