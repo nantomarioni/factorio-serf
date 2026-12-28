@@ -67,6 +67,11 @@ local function state_of(a)
   return "deciding what's next", "...", C.thinking
 end
 
+function panel.state_words(a)
+  local long, _, c = state_of(a)
+  return color(c, long)
+end
+
 local function update_overhead(a, short, c)
   if not agents.alive(a) then return end
   if not (a.state_tag and a.state_tag.valid) then
@@ -114,7 +119,8 @@ end
 function panel.draw_left(p, cards, brand)
   do
     local on = #cards > 0
-    for _, s in ipairs { "factorio-serf-teach", "factorio-serf-chat", "factorio-serf-tasks", "factorio-serf-panel" } do
+    for _, s in ipairs { "factorio-serf-teach", "factorio-serf-chat", "factorio-serf-tasks", "factorio-serf-panel",
+      "factorio-serf-follow", "factorio-serf-live" } do
       if p.is_shortcut_available(s) ~= on then p.set_shortcut_available(s, on) end
     end
     local up = on and not storage.panel_hidden[p.index]
@@ -123,7 +129,7 @@ function panel.draw_left(p, cards, brand)
     if #cards == 0 or storage.panel_hidden[p.index] then
       if f then f.destroy() end
     else
-      if f and not f.head then f.destroy() f = nil end  -- a panel from an older version
+      if f and not f.watch then f.destroy() f = nil end  -- a panel from an older version
       if not f then
         f = p.gui.left.add { type = "frame", name = NAME, direction = "vertical" }
         f.style.maximal_width = 440
@@ -139,6 +145,12 @@ function panel.draw_left(p, cards, brand)
           tooltip = "A chat about your game: it looks at your factory and answers" }
         row.add { type = "button", name = "tasks", caption = "Tasks (Ctrl+Shift+J)", tags = { serf_task = "toggle" },
           tooltip = "Give your serf work, talk about it, and see each step it took" }
+        local watch = f.add { type = "flow", name = "watch", direction = "horizontal" }
+        watch.add { type = "button", name = "follow", tags = { serf_view = "follow" },
+          caption = ((storage.views or {})[p.index] or {}).follow and "Stop following" or "Follow (Ctrl+Shift+L)",
+          tooltip = "The map view goes along with your serf; your character stays where it is. Moving the map lets go" }
+        watch.add { type = "button", name = "live", caption = "Live view", tags = { serf_view = "live" },
+          tooltip = "A small window that shows your serf while you play on" }
       end
       local small = (storage.panel_small or {})[p.index] or false
       f.head.title.caption = brand.title
@@ -153,7 +165,7 @@ function panel.draw_left(p, cards, brand)
       elseif row.answer and not waits then
         row.answer.destroy()
       end
-      row.ask.visible, row.tasks.visible = not small, not small
+      row.ask.visible, row.tasks.visible, f.watch.visible = not small, not small, not small
       row.visible = not small or (waits and true or false)
       local body = f.body
       body.clear()

@@ -90,6 +90,10 @@ reads the Helmod plan, checks it against what your base makes, carries and has r
 questions at once, with its own pick marked. What you leave for later is written down as a known limit. The finished plan is
 shown to you, and one click turns it into a task that builds it stage by stage and keeps to it (`jev/plans.py`).
 
+**Watch it work:** Follow (Ctrl+Shift+L, or the button on its panel) takes the map view along with the serf while your
+character stays where it is; moving the map lets go. Live view is a small window that shows it while you play on. Also
+`/serf follow [name]` and `/serf view [name]`.
+
 **Rules** hold for all its work and outrank what it would choose and the lessons it wrote: `@serf remember: branch off belts
 with splitters, never inserters` (or the same line in the Tasks window), `@serf rules` lists them, `@serf forget rule 2`
 drops one. A server's owner can set some for good with `SERF_RULES`, a JSON list (`jev/rules.py`).

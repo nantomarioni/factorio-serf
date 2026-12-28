@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.10.0
+Date: 2026-12-28
+  Features:
+    - Follow the serf (Ctrl+Shift+L, the panel or the toolbar): the map view goes along with it while your character stays where it is. Moving the map lets go; the button locks on again.
+    - Live view: a small window that shows the serf while you play on, with its own zoom and size.
+    - The map stays clear of fog around a serf someone is watching.
+---------------------------------------------------------------------------------------------------
 Version: 0.9.0
 Date: 2026-12-28
   Features:

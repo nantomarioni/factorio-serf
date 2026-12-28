@@ -15,7 +15,7 @@ end
 -- stand-in GUI elements -------------------------------------------------------------------------------------------
 local TYPES = { frame = true, flow = true, label = true, button = true, ["sprite-button"] = true, line = true,
   ["scroll-pane"] = true, progressbar = true, ["empty-widget"] = true, textfield = true, table = true,
-  checkbox = true, ["drop-down"] = true, ["text-box"] = true, radiobutton = true }
+  checkbox = true, ["drop-down"] = true, ["text-box"] = true, radiobutton = true, camera = true }
 local STYLE_ONLY = {  -- style property -> element types that have it (Factorio errors on the others)
   horizontal_spacing = { flow = true, table = true }, vertical_spacing = { flow = true, table = true },
   single_line = { label = true },
@@ -37,7 +37,7 @@ local function new_element(spec, parent, root)
     error("progressbar value out of range: " .. spec.value, 3)
   end
   if spec.type == "radiobutton" and type(spec.state) ~= "boolean" then error("a radiobutton needs a state", 3) end
-  local e = { state = spec.state, type = spec.type, name = spec.name, caption = spec.caption, value = spec.value, tooltip = spec.tooltip,
+  local e = { state = spec.state, position = spec.position, surface_index = spec.surface_index, zoom = spec.zoom, type = spec.type, name = spec.name, caption = spec.caption, value = spec.value, tooltip = spec.tooltip,
     text = spec.text, tags = spec.tags or {},
     valid = true, children = {}, parent = parent, root = root, _named = {} }
   e.style = new_style(spec.type)
@@ -238,6 +238,50 @@ run("note: a wiki answer opens in a window with a close button, and a new one re
   assert(close, "no close button")
   panel.on_click({ element = close, player_index = player.index })
   assert(not player.gui.screen.factorio_serf_note, "close didn't close it")
+end)
+
+run("watching: the map view follows, lets go when moved, the window keeps up with a new character", function()
+  local util_was = package.loaded["scripts.util"]
+  package.loaded["scripts.util"] = { fit = function(_, s) return s[1], s[2] end, size_buttons = function() end }
+  defines = defines or { direction = {}, entity_status = {} }
+  defines.controllers = { remote = 7, character = 1 }
+  local function body(x) return { valid = true, position = { x = x, y = 0 }, surface = { index = 1 } } end
+  local charted = 0
+  local p = setmetatable({ index = 1, name = "otterplex", controller_type = 1, zoom = 1, force = { chart = function() charted = charted + 1 end },
+    exit_remote_view = function() rawset(player, "left_view", true) end }, { __index = player })
+  local real = game.get_player
+  game.get_player = function() return p end
+  storage.agents = { serf = serf(FULL) }
+  local a = storage.agents.serf
+  a.char = body(1)
+  package.loaded["scripts.agents"].alive = function(x) return x.char ~= nil and x.char.valid end
+  local view = require("scripts.view")
+  view.toggle_follow(p)
+  p.controller_type = 7
+  assert(p.centered_on == a.char and storage.views[1].follow == "serf", "doesn't follow")
+  a.char = body(2)
+  game.tick = 600
+  view.update(p, storage.views[1])
+  assert(p.centered_on == a.char and charted == 1, "lost it on another planet, or no chart")
+  p.centered_on = nil
+  view.update(p, storage.views[1])
+  assert(not storage.views[1].follow, "still follows after the map was moved")
+  view.toggle_live(p)
+  local f = player.gui.screen.factorio_serf_view
+  assert(f and f.camera.position.x == 2, "no camera on it")
+  a.char = nil
+  view.update(p, storage.views[1])
+  assert(f.status.caption == "not in the world right now", f.status.caption)
+  a.char = body(3)
+  view.update(p, storage.views[1])
+  assert(f.camera.position.x == 3, "the camera stayed on the old one")
+  view.on_click({ element = f.foot.closer, player_index = 1 })
+  assert(f.camera.zoom == 0.8, "no zoom")
+  view.toggle_live(p)
+  assert(not player.gui.screen.factorio_serf_view and not storage.views[1].live, "the window stayed")
+  game.get_player = real
+  storage.agents = { serf = serf(FULL) }
+  package.loaded["scripts.util"] = util_was
 end)
 
 run("question box: opens, keeps what's typed, answers, and goes", function()

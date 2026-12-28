@@ -88,4 +88,33 @@ data:extend {
     small_icon = "__base__/graphics/icons/signal/signal-question-mark.png",
     small_icon_size = 64,
   },
+  -- Watching the serf (scripts/view.lua): the map view goes along with it, or a small live window
+  {
+    type = "custom-input",
+    name = "factorio-serf-follow",
+    key_sequence = "CONTROL + SHIFT + L",
+    consuming = "none",
+    action = "lua",
+  },
+  {
+    type = "shortcut",
+    name = "factorio-serf-follow",
+    order = "z[serf]-e",
+    action = "lua",
+    associated_control_input = "factorio-serf-follow",
+    icon = "__base__/graphics/icons/signal/signal_F.png",
+    icon_size = 64,
+    small_icon = "__base__/graphics/icons/signal/signal_F.png",
+    small_icon_size = 64,
+  },
+  {
+    type = "shortcut",
+    name = "factorio-serf-live",
+    order = "z[serf]-f",
+    action = "lua",
+    icon = "__base__/graphics/icons/signal/signal_L.png",
+    icon_size = 64,
+    small_icon = "__base__/graphics/icons/signal/signal_L.png",
+    small_icon_size = 64,
+  },
 }
