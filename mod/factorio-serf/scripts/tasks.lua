@@ -247,6 +247,10 @@ local function talk_rows(p, t)
   local q = t.question and ask.find(p, t.question)
   if q then
     if #q.places > 0 then rows[#rows + 1] = { key = "qp" .. q.id, type = "places", places = q.places } end
+    if #q.parts > 1 then
+      rows[#rows + 1] = { key = "qa" .. q.id, type = "button", caption = "Answer its " .. #q.parts .. " questions",
+        tooltip = "All of them in one window", tags = { serf_ask = "show", id = q.id } }
+    end
     for i, c in ipairs(q.choices) do
       rows[#rows + 1] = { key = "q" .. q.id .. i, type = "button", caption = c, tooltip = c,
         tags = { serf_ask = "choose", id = q.id, i = i } }

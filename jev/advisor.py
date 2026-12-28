@@ -15,7 +15,7 @@ import re
 import time
 from pathlib import Path
 
-from . import gamestate as gs, rules
+from . import gamestate as gs, plans, questions, rules
 
 log = logging.getLogger("jev.advisor")
 
@@ -45,6 +45,28 @@ ingredients for most recipes, so old fruit gives old products.
 - "used" in flows is what machines consumed; an item both unused and full on belts is backed up, not short.
 - a biochamber burns nutrients as fuel: status no_fuel there means no nutrients, not coal.
 - the player may be on another planet than the problem. Every tool takes a planet; default is the player's.
+
+Planning a build together. When the player wants to plan something (often a plan they made in Helmod: read it with \
+helmod), you work out with them everything that has to be settled before the AI helper builds it, so that building is \
+only following the plan:
+- First look: the Helmod plan or the rates, then whether the base can feed it (flows, diagnose, look), where the inputs \
+run, where there's room (ground), spare power (network, situation), and whether machines and modules are researched and stored. \
+Settle whatever you can see for yourself.
+- Then ask the rest with ask_player, all of it in one call, your recommendation first. Don't write the questions into \
+your answer. What may need settling: the target rate; each input the base makes too little of (expand it, or accept \
+that it caps the factory for now); where each input is taken (main bus, another belt, a new site) and who goes first when \
+it's short; what is made in the factory and what is taken ready-made; more than one belt's worth of an item; water and \
+other fluids; where the product goes; what happens to side products, seeds, waste and spoilage, so nothing jams; what \
+spoils on the way and how the site starts again after running dry; the ground; power; the order of the stages (an \
+input that comes later can come from a hand-filled chest first). Skip what is obvious or already said, at most 6 at a time.
+- Leaving something for later is a good answer: offer it as an option where the factory works without it, and say what \
+it limits.
+- After every round, write down where it stands with save_plan (the whole plan each time; you get it back with their next \
+line). Set ready=true once nothing is open; they're then asked by a button whether to build it. When they say "build it", \
+save it again with ready=true. If they change something in a ready plan, save the change.
+- Round machines up to whole ones. Small stages, each working and checked by itself. Name places exactly, looked up, \
+never guessed. You settle what goes where; how the belts run inside the place is the builder's job.
+- Your answer beside the questions is short: what you found that matters, and the sums behind it.
 
 Format: plain text, no markdown, no bullets with symbols, no headings. Start with the answer in one or two sentences. \
 Then short paragraphs or numbered steps, most useful first, each step something they can do. Usually 80 to 200 words, \
@@ -85,6 +107,19 @@ TOOLS = [
                  "it by state.", _schema({**_P, "item": {"type": "string"}}, ["item"])),
     ("network", "Logistic networks on a planet: roboports, robots, storage.", _schema(_P)),
     ("map_tags", "The players' own map tags on a planet: their names for places.", _schema(_P)),
+    ("ground", "A map of the ground around a spot (water, cliffs, buildings, ore, trees), radius up to 80 tiles. With w "
+               "and h: the nearest free places of that size. Use it before you name a site.",
+     _schema({**_P, "x": {"type": "number"}, "y": {"type": "number"}, "radius": {"type": "number"},
+              "w": {"type": "integer"}, "h": {"type": "integer"}}, ["x", "y"])),
+    ("helmod", "The player's plans in the Helmod mod, everything per minute. Without `plan`: all of them, with what each "
+               "makes and takes. With it: every recipe with machine, count, modules and rates, power, what a belt "
+               "carries, and what isn't researched yet.",
+     _schema({"plan": {"type": "string", "description": "a plan's id (model_4) or main product (chemical-science-pack)"}})),
+    ("ask_player", "Ask the player what you need to know to go on: when you plan a build together, or when their question "
+                   "can't be answered without it. " + questions.HOW + " Then end your turn with your short answer: theirs "
+                   "come back as their next line.", questions.SCHEMA),
+    ("save_plan", "Write down the build plan you're working out with the player (replaces the one from before in this "
+                  "conversation).", plans.SCHEMA),
     ("wiki", "A page of the Factorio wiki for how a mechanic works; section=... for one section.",
      _schema({"query": {"type": "string"}, "section": {"type": "string"}}, ["query"])),
 ]
@@ -151,7 +186,8 @@ def looking_words(tool: str, a: dict) -> str:
             "flows": "reading what's made and used", "facts": f"looking up {named('name')}",
             "diagnose": f"finding out what holds up {named('item')}", "next_techs": "checking the research",
             "wiki": "reading the wiki", "network": "checking the power and robots",
-            "map_tags": "reading your map tags"}.get(tool, "looking over your factory")
+            "map_tags": "reading your map tags", "ground": "looking for room", "helmod": "reading your Helmod plan",
+            "ask_player": "writing down its questions", "save_plan": "writing down the plan"}.get(tool, "looking over your factory")
 
 
 def recap(messages: list[dict]) -> str:
@@ -171,11 +207,13 @@ class Advisor:
     FRESH_EVERY = 10  # questions per session
 
     def __init__(self, game, workdir: Path, log_fn=None, model: str = MODEL, effort: str = "medium",
-                 timeout: float = 240):
+                 timeout: float = 420):
         self.g, self.workdir, self.log_fn = game, workdir, log_fn or (lambda rec: None)
         self.model, self.effort, self.timeout = model, effort, timeout
         self.client = None
         self.open_chat: tuple[str, str] | None = None  # whose chat the open session is: (player, chat id)
+        self.plans = plans.Plans()
+        self.asked: dict[tuple[str, str], dict] = {}  # what the last answer in a chat asked the player (questions.make)
         self.on_look = None  # async fn(words): what it's doing, for the player who waits
         self.asked_n, self.last_t = 0, 0.0
         self.calls, self.errors, self.cost_usd, self._session_cost = 0, 0, 0.0, 0.0
@@ -216,6 +254,28 @@ class Advisor:
             out = gs.tidy(await self.g.call("network", surface=planet))
         elif name == "map_tags":
             out = gs.tidy(await self.g.call("tags", surface=planet, limit=40))
+        elif name == "ground":
+            x, y = float(a["x"]), float(a["y"])
+            out = gs.ground_words(await gs.look(self.g, gs.GROUND, planet=planet, x=x, y=y, radius=float(a.get("radius") or 48)),
+                                  x, y, int(a.get("w") or 0), int(a.get("h") or 0))
+        elif name == "helmod":
+            out = await gs.look(self.g, gs.HELMOD, plan=str(a["plan"]).strip() if a.get("plan") else None)
+        elif name == "ask_player":
+            q = questions.make(a)
+            if not q:
+                return "rejected: no question"
+            if not self.open_chat or not self.open_chat[1]:
+                return "there's no window for that here: put your question into your answer"
+            self.asked[self.open_chat] = q
+            return "they see your questions once your turn ends. End it now with your short answer"
+        elif name == "save_plan":
+            if not self.open_chat or not self.open_chat[1]:
+                return "plans need the Ask window (Ctrl+Shift+K): tell the player to ask there"
+            try:
+                p = self.plans.put(*self.open_chat, a)
+            except ValueError as e:
+                return f"not saved: {e}"
+            return "saved" + ("; they see it and are asked whether to build it once your turn ends" if p["ready"] else "")
         elif name == "wiki":
             from . import knowledge
             out = await asyncio.to_thread(knowledge.lookup, str(a["query"]), a.get("section"))
@@ -303,6 +363,8 @@ class Advisor:
             await self.client.connect()
             self.asked_n, self._session_cost, self.open_chat = 0, 0.0, (player, chat)
         self.asked_n += 1
+        self.asked.pop((player, chat), None)
+        plan = self.plans.of(player, chat)
         now = json.dumps(await self.situation(), separators=(",", ":"), ensure_ascii=False)[:OUT_MAX]
         try:
             health = await self.run_tool("audit", {})
@@ -311,6 +373,8 @@ class Advisor:
         await self._tell("thinking")
         await self.client.query(f"{before}{player} asks: {question}\n\nThe situation now: {now}\n\nAudit of the machines on "
                                 f"{self.planet}: {health}"
+                                + (f"\n\nThe build plan of this conversation, as saved ({'ready' if plan['ready'] else 'not finished'}):"
+                                   f"\n{plans.words(plan)}" if plan else "")
                                 + (f"\n\nWhat the AI helper character is doing: {extra}" if extra else ""))
         text, result = "", None
         async for m in self.client.receive_response():
@@ -323,6 +387,8 @@ class Advisor:
                 self._session_cost, result = total, m
         if result is not None and result.is_error:
             raise AdvisorError(f"{result.subtype}: {(result.result or text)[:200]}")
+        if not text and (player, chat) in self.asked:
+            text = "I need a few answers from you to go on."
         if not text:
             raise AdvisorError("no answer")
         return text

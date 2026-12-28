@@ -76,6 +76,11 @@ async def play(a) -> None:
         actor.orders_path, actor.project_file = keep / "orders.json", keep / "project.json"
         actor.state_path = keep / "keepers.json"
         actor.mode_path = keep / "mode.json"
+        actor.asks_path = keep / "asks.json"
+        actor.load_asks()
+        if actor.advisor:
+            actor.advisor.plans.path = keep / "plans.json"
+            actor.advisor.plans.load()
         actor.tasks.path = keep / "tasks.json"
         if not os.environ.get("JEV_PROJECT_DIR"):
             actor.project_dir = keep / "project"

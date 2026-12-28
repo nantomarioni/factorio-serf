@@ -430,6 +430,141 @@ end
 return out
 """
 
+# Helmod's plans (the mod shares them over a remote interface). Its amounts are per `time` seconds and per block, and
+# nested blocks multiply: count_deep has all of that in, so what comes out here is per minute for the whole plan.
+HELMOD = r"""
+if not remote.interfaces.helmod_interface then return { error = "Helmod isn't installed here" } end
+local out = { plans = {} }
+local function num(v) return tonumber(v) or 0 end
+local function quality(v) return type(v) == "string" and v ~= "normal" and v or nil end
+for id, m in pairs(remote.call("helmod_interface", "get_models")) do
+  local per_min = 60 / math.max(num(m.time), 1)
+  local root = m.block_root or {}
+  local p = { id = tostring(id), owner = m.owner, makes = {}, takes = {}, recipes = {}, note = m.parameters and m.parameters.note,
+    planet = m.location and m.location.name, power_mw = num(root.power_deep or root.power) / 1e6 }
+  local n = num(root.count_deep) > 0 and num(root.count_deep) or 1
+  for _, x in pairs(root.products or {}) do
+    if num(x.amount) > 1e-6 then p.makes[x.name] = num(x.amount) * n * per_min end
+  end
+  for _, x in pairs(root.ingredients or {}) do
+    if num(x.amount) > 1e-6 then p.takes[x.name] = num(x.amount) * n * per_min end
+  end
+  local function walk(block, depth)
+    local kids = {}
+    for _, c in pairs(block.children or {}) do kids[#kids + 1] = c end
+    table.sort(kids, function(a, b) return num(a.index) < num(b.index) end)
+    for _, c in ipairs(kids) do
+      if c.children then
+        if depth < 6 then walk(c, depth + 1) end
+      elseif #p.recipes < 80 then
+        local f = c.factory or {}
+        local r = { recipe = c.name, kind = c.type ~= "recipe" and c.type or nil, machine = f.name, quality = quality(f.quality),
+          machines = num(f.count_deep or f.count), power_mw = num(c.power_deep or c.power) / 1e6, modules = {}, beacons = {} }
+        for _, x in pairs(f.modules or {}) do r.modules[tostring(x.name)] = num(x.amount) end
+        for _, b in pairs(c.beacons or {}) do
+          if num(b.count_deep or b.count) > 0 then r.beacons[tostring(b.name)] = num(b.count_deep or b.count) end
+        end
+        if A.plan and (tostring(id) == A.plan or root.name == A.plan) then
+          local d = try(remote.call, "helmod_interface", "get_recipe", c)
+          if d then
+            r.makes, r.takes = {}, {}
+            for _, x in pairs(d.products or {}) do r.makes[x.name] = num(x.count_deep) * per_min end
+            for _, x in pairs(d.ingredients or {}) do r.takes[x.name] = num(x.count_deep) * per_min end
+          end
+        end
+        p.recipes[#p.recipes + 1] = r
+      end
+    end
+  end
+  if A.plan and (tostring(id) == A.plan or root.name == A.plan) then
+    walk(root, 0)
+    out.plan = p
+  else
+    p.recipes = nil
+  end
+  out.plans[#out.plans + 1] = { id = p.id, owner = p.owner, main = root.name, makes = p.makes, takes = p.takes, planet = p.planet }
+end
+if A.plan then
+  if not out.plan then return { error = "no plan " .. A.plan, plans = out.plans } end
+  -- how much of an item one belt of each kind carries, to see what needs more than one
+  local belts = {}
+  for name, proto in pairs(prototypes.get_entity_filtered { { filter = "type", type = "transport-belt" } }) do
+    belts[name] = proto.belt_speed * 480 * 60
+  end
+  -- machines and modules it calls for that can't be made yet
+  local locked = {}
+  local function need(name)
+    if name and prototypes.item[name] and not locked[name] then
+      local r = F.recipes[name]
+      if r and not r.enabled then locked[name] = true end
+    end
+  end
+  for _, r in ipairs(out.plan.recipes) do
+    need(r.machine)
+    for x in pairs(r.modules) do need(x) end
+    local rec = F.recipes[r.recipe]
+    if rec and not rec.enabled then locked["recipe " .. r.recipe] = true end
+  end
+  local l = {}
+  for x in pairs(locked) do l[#l + 1] = x end
+  return { plan = out.plan, items_per_min_on_a_full_belt = belts, not_researched_yet = #l > 0 and l or "nothing: all of it is researched", belt_stack_bonus = F.belt_stack_size_bonus }
+end
+return out
+"""
+
+# The ground around a spot as cells of 4x4 tiles, for finding room.
+GROUND = r"""
+local s = game.surfaces[A.planet]
+if not s then return { error = "no surface " .. tostring(A.planet) } end
+local C, R = 4, math.max(16, math.min(tonumber(A.radius) or 48, 80))
+local x0, y0 = math.floor((A.x - R) / C) * C, math.floor((A.y - R) / C) * C
+local n, rows = math.ceil(2 * R / C), {}
+for j = 0, n - 1 do
+  local row = {}
+  for i = 0, n - 1 do
+    local x, y = x0 + i * C, y0 + j * C
+    local area = { { x, y }, { x + C, y + C } }
+    local c = "."
+    if not F.is_chunk_charted(s, { math.floor(x / 32), math.floor(y / 32) }) then c = "?"
+    elseif s.count_tiles_filtered { area = area, collision_mask = "water_tile", limit = 1 } > 0 then c = "~"
+    elseif s.count_entities_filtered { area = area, type = "cliff", limit = 1 } > 0 then c = "#"
+    elseif s.count_entities_filtered { area = area, force = F } > s.count_entities_filtered { area = area, force = F,
+      type = { "character", "logistic-robot", "construction-robot" } } then c = "B"
+    elseif s.count_entities_filtered { area = area, type = "resource", limit = 1 } > 0 then c = "o"
+    elseif s.count_entities_filtered { area = area, type = { "tree", "plant" }, limit = 1 } > 0 then c = "t" end
+    row[#row + 1] = c
+  end
+  rows[#rows + 1] = table.concat(row)
+end
+return { x0 = x0, y0 = y0, cell = C, rows = rows }
+"""
+
+
+def ground_words(g: dict, x: float, y: float, w: int = 0, h: int = 0) -> str:
+    """The map with its scale, and the nearest free w x h spots."""
+    if g.get("error"):
+        return g["error"]
+    c, rows = g["cell"], g["rows"]
+    out = [f"Each letter is {c}x{c} tiles; the first row starts at x={g['x0']}, y={g['y0']} (y grows downwards, to the south).",
+           ". free   t trees (can be cleared)   B buildings or belts   ~ water   # cliff   o ore   ? not seen yet"]
+    out += [f"{g['y0'] + i * c:>6} {r}" for i, r in enumerate(rows)]
+    if w > 0 and h > 0:
+        cw, ch, spots = -(-w // c), -(-h // c), []
+        for j in range(len(rows) - ch + 1):
+            for i in range(len(rows[0]) - cw + 1):
+                if all(set(rows[j + k][i:i + cw]) <= {".", "t"} for k in range(ch)):
+                    sx, sy = g["x0"] + i * c, g["y0"] + j * c
+                    spots.append((abs(sx + w / 2 - x) + abs(sy + h / 2 - y), sx, sy))
+        near: list[tuple] = []
+        for s in sorted(spots):
+            if all(abs(s[1] - n[1]) >= w / 2 or abs(s[2] - n[2]) >= h / 2 for n in near):
+                near.append(s)
+            if len(near) == 4:
+                break
+        out.append(f"Free for {w}x{h}: " + ("; ".join(f"x {a}..{a + w}, y {b}..{b + h}" for _, a, b in near) if near
+                                            else "nowhere on this map"))
+    return "\n".join(out)
+
 
 def code(snippet: str, args: dict) -> str:
     """The Lua to run: the arguments as a JSON string literal, parsed in the game, so no argument can become code."""

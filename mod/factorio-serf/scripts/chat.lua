@@ -128,6 +128,8 @@ local function draw_messages(p, f, b)
     text_label(pane, "Ask anything about your game. The serf looks at your factory, then answers here.")
     text_label(pane, color(DIM, "For example: why is my green science stuck? What should I research next? "
       .. "How many furnaces do I need for this?"))
+    text_label(pane, color(DIM, "Or plan a build with it: \"let's plan my utility science from Helmod\". It reads your Helmod plan, "
+      .. "asks what's still open, and hands the finished plan to the Tasks window."))
     text_label(pane, color(DIM, "It only looks: to give it work, use the Tasks window (Ctrl+Shift+J)."))
     return
   end
@@ -347,10 +349,18 @@ end
 -- starts one, and the window opens.
 function chat.api_ask(req, ctx)
   local p = player_of(req, ctx)
-  local text = one_line(tostring(req.text or ""))
-  if text == "" then error("an empty question", 0) end
   local b = book_of(p)
-  local c = b.current and find(b, b.current)
+  local c = req.chat and find(b, tostring(req.chat))
+  if c and c.busy then error("still answering", 0) end
+  -- (chat: the player's answers to what was asked in that conversation, a line each)
+  local text = c and clip(tostring(req.text or ""), MAX_TEXT) or one_line(tostring(req.text or ""))
+  if text == "" then error("an empty question", 0) end
+  if c then
+    put_question(b, c, text, ctx.client)
+    if window(p) then safely(p, show, p) end
+    return { chat = c.id }
+  end
+  c = b.current and find(b, b.current)
   if c and (c.busy or game.tick - c.tick > CONTINUE_TICKS) then c = nil end
   c = put_question(b, c, text, ctx.client)
   safely(p, show, p)
@@ -368,7 +378,14 @@ function chat.api_get(req, ctx)
 end
 
 function chat.api_status(req, ctx)
-  local c = chat_of(player_of(req, ctx), req)
+  local p = player_of(req, ctx)
+  local c = chat_of(p, req)
+  local last = c.msgs[#c.msgs]
+  if not c.busy and last and last.who == "error" then  -- the app was gone for a moment, and answers after all
+    table.remove(c.msgs)
+    c.busy, c.since, c.client, c.unread = true, game.tick, ctx.client, nil
+    safely(p, draw, p)
+  end
   if c.busy then c.status = clip(one_line(tostring(req.text or "")), 80) end
   return {}
 end

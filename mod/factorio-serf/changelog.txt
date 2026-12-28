@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.9.0
+Date: 2026-12-28
+  Features:
+    - The serf can ask several questions at once: they're stacked in one window, each with its options and "Other" for your own words. What it recommends is picked already, and one button sends all the answers.
+    - Plan a build in the Ask window, from a Helmod plan or your own words. It checks the plan against your factory, asks what's still open, and hands the finished plan to the Tasks window to be built one stage at a time.
+---------------------------------------------------------------------------------------------------
 Version: 0.8.0
 Date: 2026-12-28
   Features:

@@ -1189,6 +1189,7 @@ script.on_event(defines.events.on_gui_confirmed, function(e)
   ask.on_confirmed(e)
   tasks.on_confirmed(e)
 end)
+script.on_event(defines.events.on_gui_text_changed, ask.on_text)
 script.on_event(defines.events.on_player_selected_area, pick.on_selected)
 
 commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf remove [name], /serf learn [name], /serf list", function(cmd)

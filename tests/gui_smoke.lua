@@ -15,7 +15,7 @@ end
 -- stand-in GUI elements -------------------------------------------------------------------------------------------
 local TYPES = { frame = true, flow = true, label = true, button = true, ["sprite-button"] = true, line = true,
   ["scroll-pane"] = true, progressbar = true, ["empty-widget"] = true, textfield = true, table = true,
-  checkbox = true, ["drop-down"] = true, ["text-box"] = true }
+  checkbox = true, ["drop-down"] = true, ["text-box"] = true, radiobutton = true }
 local STYLE_ONLY = {  -- style property -> element types that have it (Factorio errors on the others)
   horizontal_spacing = { flow = true, table = true }, vertical_spacing = { flow = true, table = true },
   single_line = { label = true },
@@ -36,7 +36,8 @@ local function new_element(spec, parent, root)
   if spec.type == "progressbar" and spec.value and (spec.value < 0 or spec.value > 1) then
     error("progressbar value out of range: " .. spec.value, 3)
   end
-  local e = { type = spec.type, name = spec.name, caption = spec.caption, value = spec.value, tooltip = spec.tooltip,
+  if spec.type == "radiobutton" and type(spec.state) ~= "boolean" then error("a radiobutton needs a state", 3) end
+  local e = { state = spec.state, type = spec.type, name = spec.name, caption = spec.caption, value = spec.value, tooltip = spec.tooltip,
     text = spec.text, tags = spec.tags or {},
     valid = true, children = {}, parent = parent, root = root, _named = {} }
   e.style = new_style(spec.type)
@@ -240,7 +241,8 @@ run("note: a wiki answer opens in a window with a close button, and a new one re
 end)
 
 run("question box: opens, keeps what's typed, answers, and goes", function()
-  package.loaded["scripts.util"] = { find_player = function() return player end, xy = function(p) return { p.x, p.y } end }
+  package.loaded["scripts.util"] = { find_player = function() return player end, xy = function(p) return { p.x, p.y } end,
+    fit = function(_, s) return s[1], s[2] end }
   package.preload["scripts.pick"] = function() return { target = function() end } end
   player.play_sound = function() end
   local ask = require("scripts.ask")
@@ -255,6 +257,34 @@ run("question box: opens, keeps what's typed, answers, and goes", function()
   ask.on_confirmed({ element = f.input.field, player_index = 1 })
   assert(SENT and SENT.type == "answer" and SENT.id == "q1" and SENT.text == "half a though", "no answer sent")
   assert(not player.gui.screen.factorio_serf_ask, "the box stayed")
+end)
+
+run("question box: several at once, one button for all the answers", function()
+  package.loaded["scripts.util"] = { find_player = function() return player end, fit = function(_, s) return s[1], s[2] end }
+  local ask = require("scripts.ask")
+  local q = { id = "m1", player = "otterplex", title = "", intro = "Two things:", text = "flat", parts = {
+    { short = "Copper", text = "Too little.", options = { { label = "Expand", note = "a new mine", recommended = true }, { label = "Accept the cap" } } },
+    { short = "Water", text = "From where?", options = { { label = "West lake" } }, places = { { x = 1, y = 2 } } } } }
+  ask.api_questions({ agent = "serf", questions = { q } }, {})
+  local function f() return player.gui.screen.factorio_serf_ask end
+  local function click(el) ask.on_click({ element = el, player_index = 1 }) end
+  assert(f() and f().parts.part1.option1.radio.state and not f().parts.part1.option2.radio.state, "the recommended one isn't picked")
+  SENT = nil
+  click(f().foot.send)
+  assert(not SENT and f().foot.missing.caption:find("Question 2"), "sent without an answer to the second")
+  click(f().parts.part1.option2.radio)
+  assert(f().parts.part1.option2.radio.state and not f().parts.part1.option1.radio.state, "two picked at once")
+  f().parts.part2.other.field.text = "the river"
+  ask.on_text({ element = f().parts.part2.other.field, player_index = 1 })
+  assert(f().parts.part2.other.radio.state, "typing doesn't pick Other")
+  ask.on_click({ element = { valid = true, tags = { serf_ask = "hide" } }, player_index = 1 })
+  assert(not f(), "Later doesn't put it away")
+  ask.api_questions({ agent = "serf", questions = { q } }, {})
+  ask.show(player, "m1")
+  assert(f().parts.part2.other.field.text == "the river" and f().parts.part1.option2.radio.state, "the answers so far are gone")
+  click(f().foot.send)
+  assert(SENT and SENT.text == "1. Copper: Accept the cap\n2. Water: the river", SENT and SENT.text)
+  assert(not f(), "the box stayed")
 end)
 
 run("tasks window: new task, steps in place, unfold, question, talk", function()

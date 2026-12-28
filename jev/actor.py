@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import craft, decide, mode, quickbuild, rules
+from . import craft, decide, mode, plans, questions, quickbuild, rules
 from .project import OBVIOUS, Project
 from .fastpaths import FastPaths
 from .game import Game, play_sleep
@@ -229,6 +229,9 @@ class Actor(FastPaths):
         # running order were lost every time)
         self.orders_path: Path | None = None
         self.project_file: Path | None = None  # the running project, the same way
+        self.asks_path: Path | None = None  # the Ask window's open questions, the same way
+        self.chat_asks: list[dict] = []  # {id, player, chat, build, + questions.make}: build = "shall I build this plan?"
+        self.chat_busy: list[list[str]] = []  # [player, question, chat] it's answering now: taken up again after a restart
         self.mode_path: Path | None = None  # focused or independent, the same way
         self._orders_saved = None
 
@@ -328,6 +331,20 @@ class Actor(FastPaths):
         if not chat:
             await self.reply_to(speaker, "looking at your game, the answer opens in a window")
 
+        t0 = time.time()
+
+        mine = [speaker, question, chat]
+        if chat:
+            self.chat_busy.append(mine)
+            self._save_asks()
+        try:
+            await self._advice_in(speaker, question, chat, t0)
+        finally:
+            if mine in self.chat_busy and not asyncio.current_task().cancelling():
+                self.chat_busy.remove(mine)
+                self._save_asks()
+
+    async def _advice_in(self, speaker: str, question: str, chat: str, t0: float) -> None:
         async def history() -> list[dict]:
             m = (await self.g.call("chat_get", player=speaker, chat=chat)).get("messages") or []
             return m[:-1] if m and m[-1].get("who") == "you" else m  # (the last one is this question)
@@ -337,6 +354,10 @@ class Actor(FastPaths):
 
         try:
             doing = "" if self.g.away else (self._orders_words() + self._plan_words())[:2000]
+            still = next((x for x in self.chat_asks if (x["player"], x["chat"]) == (speaker, chat)), None)
+            if still:
+                doing += ("\nYour questions from before this line are still open in the box on the player's screen; they stay "
+                          "until answered, unless you call ask_player again, which replaces them all:\n" + still["text"])
             raw = await self.advisor.answer(speaker, question, doing, chat, history if chat else None,
                                             looking if chat else None)
         except Exception as e:  # noqa: BLE001
@@ -348,6 +369,7 @@ class Actor(FastPaths):
         if chat:
             text, places = for_chat(raw, self.advisor.planet)
             await self._answered(speaker, chat, text, places)
+            await self._after_advice(speaker, chat, t0)
             return
         text, places = for_window(raw)
         try:
@@ -358,6 +380,23 @@ class Actor(FastPaths):
                 await self.reply_to(speaker, line[:290])
         if places:
             await self.reply_to(speaker, "on the map: " + " ".join(places))
+
+    async def _after_advice(self, speaker: str, chat: str, since: float) -> None:
+        """What the answer left for the player: its questions, or a finished plan to look over and start."""
+        q = self.advisor.asked.pop((speaker, chat), None)
+        plan = self.advisor.plans.of(speaker, chat)
+        if q:
+            self._ask_from_chat(speaker, chat, q)
+        elif plan and plan["ready"] and plan["t"] >= since:
+            for page in plans.pages(plans.words(plan), 5000):
+                text, places = for_chat(page, plan.get("planet") or self.advisor.planet)
+                await self._answered(speaker, chat, text, places)
+            notes = ("Each stage is checked in the game before the next one starts",
+                     "It stops there, so you can look at it first", "Write \"build it\" in that chat whenever you want it")
+            self._ask_from_chat(speaker, chat, questions.make({"questions": [{
+                "question": f"The plan \"{plan['title']}\" is ready: it's in the Ask window. Shall I build it?",
+                "options": [{"label": b, "note": n, "recommended": i == 0}
+                            for i, (b, n) in enumerate(zip(self.BUILD, notes))]}]}), build=True)
 
     async def _answered(self, speaker: str, chat: str, text: str, places: list | None = None, error: bool = False) -> None:
         """Into the chat window; without one (an older mod, or the chat is gone after loading a save), a line of chat."""
@@ -464,9 +503,7 @@ class Actor(FastPaths):
     def _park(self, o: Order, q: dict) -> None:
         """The order waits for the player's answer, however long that takes, and other orders go on meanwhile."""
         self.next_question = getattr(self, "next_question", 0) + 1
-        o.question = {"id": f"{self.name}-{o.id}-{int(time.time())}-{self.next_question}", "text": str(q.get("text") or "")[:1500],
-                      "choices": [str(c)[:120] for c in q.get("choices") or []][:6],
-                      "places": [p for p in q.get("places") or [] if isinstance(p, dict)][:12]}
+        o.question = {"id": f"{self.name}-{o.id}-{int(time.time())}-{self.next_question}", **(q if q.get("parts") else questions.make(q) or {"text": "", "choices": [], "places": []})}
         o.status = "asking"
         self.log({"kind": "question", "order": o.id, **o.question})
 
@@ -478,7 +515,78 @@ class Actor(FastPaths):
         pr = self.project
         if pr and pr.active and getattr(pr, "question", None):
             out.append({**pr.question, "task": self.tasks.of_project(pr)["id"], "player": pr.speaker, "title": f"project: {brief(pr.goal, 90)}"})
-        return [{**q, "places": [{"surface": surface, **p} for p in q["places"]]} for q in out]
+        out += [{**{k: v for k, v in q.items() if k not in ("chat", "build")}, "task": ""} for q in self.chat_asks]
+        return [questions.with_surface(q, surface) for q in out]
+
+    # -- the Ask window's: questions while a build is planned, and whether to build it
+    BUILD = ("Build it, one stage at a time", "Build only stage 1", "Not now: keep the plan")
+
+    def _ask_from_chat(self, speaker: str, chat: str, q: dict, build: bool = False) -> None:
+        self.chat_asks = [x for x in self.chat_asks if (x["player"], x["chat"]) != (speaker, chat)]
+        self.next_question = getattr(self, "next_question", 0) + 1
+        self.chat_asks.append({**q, "id": f"{self.name}-ask-{int(time.time())}-{self.next_question}", "player": speaker,
+                               "chat": chat, "build": build, "title": "From your chat with the serf"})
+        self._save_asks()
+
+    def _save_asks(self) -> None:
+        if self.asks_path:
+            try:
+                self.asks_path.write_text(json.dumps({"asks": self.chat_asks, "busy": self.chat_busy}))
+            except OSError as e:
+                self.log({"kind": "error", "where": "save_asks", "error": repr(e)})
+
+    def load_asks(self) -> None:
+        try:
+            d = json.loads(self.asks_path.read_text()) if self.asks_path else {}
+            self.chat_asks, self.chat_busy = list(d.get("asks") or []), list(d.get("busy") or [])
+        except (OSError, ValueError, AttributeError):
+            self.chat_asks, self.chat_busy = [], []
+
+    def resume_advice(self) -> None:
+        """Lines it was still answering when the app stopped: their chats wait for it."""
+        busy, self.chat_busy = self.chat_busy, []
+        for player, question, chat in busy:
+            self._advise(player, question, chat)
+
+    async def _chat_answered(self, q: dict, speaker: str, text: str, dropped: bool) -> None:
+        self.chat_asks.remove(q)
+        self._save_asks()
+        self.log({"kind": "answer", "chat": q["chat"], "text": text, "dropped": dropped})
+        if dropped or (q["build"] and text == self.BUILD[2]):
+            return  # (the plan stays with its conversation)
+        plan = self.advisor.plans.of(speaker, q["chat"]) if getattr(self, "advisor", None) else None
+        if q["build"] and plan and text in self.BUILD:
+            await self._answered(speaker, q["chat"], self._build_plan(speaker, plan, only=text == self.BUILD[1]))
+            return
+        try:
+            chat = (await self.g.call("chat_ask", player=speaker, chat=q["chat"], text=text))["chat"]
+        except Exception as e:  # noqa: BLE001  (still answering another line of that chat, or the player left)
+            self.log({"kind": "error", "where": "chat answers", "error": repr(e)[:200]})
+            self._ask_from_chat(speaker, q["chat"], {k: v for k, v in q.items() if k not in ("id", "player", "chat", "build", "title")}, q["build"])
+            await self.reply_to(speaker, "I couldn't take your answers just now: please send them again")
+            return
+        self._advise(speaker, text, chat)
+
+    def _build_plan(self, speaker: str, plan: dict, only: bool) -> str:
+        """The plan as a task of its own, run by a project manager who keeps to it. Returns what the player is told."""
+        if self.project and self.project.active:
+            return (f"I'm still on \"{brief(self.project.goal, 80)}\", and I can only run one big task at a time. Stop it in the "
+                    "Tasks window or let it finish, then write \"build it\" here. The plan is saved.")
+        goal = f"Build the plan \"{plan['title']}\"" + (", only stage 1" if only else "")
+        o = Order(self.next_id, goal, speaker, "plan", [])
+        self.next_id += 1
+        self.tasks.of(o)["quiet"] = True
+        r = self.start_project(goal, speaker, order=o)
+        if not r.startswith("project started"):
+            self.tasks.by.pop(str(o.id), None)
+            return f"I couldn't start it: {r}"
+        o.status = "done"  # (its task goes on as the project)
+        self.orders.append(o)
+        self.project.plan = {"text": plans.words(plan), "only": only}
+        self.project.save()
+        for page in plans.pages(plans.words(plan), 2400):
+            self.tasks._add(self.tasks.of(o), self.name, page)
+        return "Started: it's in the Tasks window (Ctrl+Shift+J). I'll keep to the plan and ask there if something doesn't fit."
 
     async def _sync_boxes(self) -> None:
         qs = self.open_questions()
@@ -516,6 +624,10 @@ class Actor(FastPaths):
             self.log({"kind": "answer", "project": True, "text": text, "dropped": dropped})
             self.tasks._add(self.tasks.of_project(pr), speaker, text or "(never mind)")
             pr.answer(speaker, text, dropped)
+            return True
+        cq = next((x for x in self.chat_asks if x["id"] == qid), None) if order is None else None
+        if cq:
+            await self._chat_answered(cq, speaker, text, dropped)
             return True
         o = order or next((x for x in self.orders if x.question and x.question["id"] == qid), None)
         if not o or o.status != "asking":
@@ -697,6 +809,7 @@ class Actor(FastPaths):
         kept = self.resume_project()
         if kept:
             await self.say(f"back after an update; carrying on with the project: {brief(kept.goal, 120)}")
+        self.resume_advice()
         self.log({"kind": "start", "recipes": len(self.recipes), "items": len(self.items),
                   "kept": {"fuelled": len(self.fuelled), "stocked": len(self.stocked), "watches": len(self.watches)}})
 
@@ -2169,7 +2282,7 @@ class Actor(FastPaths):
         fut = asyncio.get_running_loop().create_future()
         self._plan_waiters[o.id] = fut
         o.status = "thinking"
-        text = rules.prompt() + ("" if self.independent else mode.PLAN) + text
+        text = rules.prompt() + (plans.for_order(o.project.plan["text"]) if o.project and getattr(o.project, "plan", None) else "") + ("" if self.independent else mode.PLAN) + text
         self.thinker.ask(Request("order" if o.plans == 0 else "report", text, o.id, effort=effort))
         if o.plans == 0 and self.prefetch:
             self._prefetching = asyncio.create_task(self._prefetch(o))

@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from . import mode, progress, rules
+from . import mode, plans, progress, questions, rules
 from .game import awake, play_sleep, played
 from .thinker import TOOLS
 
@@ -124,15 +124,8 @@ OWN_TOOLS = [
                                                "chat: what you're waiting for, and why there's nothing else to do"}},
       "required": ["minutes", "why"]}),
     ("ask_player", "Ask the player something the project can't go on without (ends your turn). The project waits for "
-                   "the answer as long as it takes, so give an order instead while there's useful work. They get a box on "
-                   "the screen with your question, a button per choice, and the places to look at on the map. Write it "
-                   "for someone who hasn't followed your work: what you found, what you need to know and why.",
-     {"type": "object", "properties": {
-         "question": {"type": "string"},
-         "choices": {"type": "array", "items": {"type": "string"}, "description": "up to 6 complete answers"},
-         "places": {"type": "array", "items": {"type": "object", "properties": {
-             "x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"}}, "required": ["x", "y"]}}},
-      "required": ["question"]}),
+                   "the answer as long as it takes, so give an order instead while there's useful work. "
+                   + questions.HOW, questions.SCHEMA),
     ("note", "Write a line in the project journal (your memory between turns): the plan, where things are, what "
              "failed and why.",
      {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
@@ -174,6 +167,7 @@ class Project:
         self.running: dict | None = None  # the order it waits for now
         self.player_lines: list[str] = []  # the players' own words: what focused mode takes as asked for
         self.question: dict | None = None  # {id, text, choices, places}: the project waits for the player's answer
+        self.plan: dict | None = None  # {text, only}: the plan the player agreed to before it started (jev/plans.py)
         self.task_id: str | None = None  # its task in the Tasks window (jev/tasks.py)
         self._nudged = asyncio.Event()  # ends a wait early
         self.heard: list[str] = []  # what players and the serf said, for the next report
@@ -194,7 +188,7 @@ class Project:
         return [f"[{x['when']}] {x['text']}" for x in lines[-n:]]
 
     def hear(self, who: str, text: str) -> None:
-        self.heard.append(time.strftime("%H:%M ") + f"{who}: {text[:240]}")
+        self.heard.append(time.strftime("%H:%M ") + f"{who}: {text[:1500]}")
         del self.heard[:-30]
         if who not in (self.actor.name, "(settings)"):
             self.player_lines = (self.player_lines + [text[:240]])[-20:]
@@ -228,7 +222,7 @@ class Project:
             tmp.write_text(json.dumps({
                 "goal": self.goal, "speaker": self.speaker, "saved": time.time(), "tick": getattr(self.actor.g, "tick", 0),
                 "played": played(self.actor.g) - self.t0, "given": self.given, "turns": self.turns, "usd": self.usd,
-                "last": self.last, "heard": self.heard, "question": self.question, "task_id": self.task_id, "player_lines": self.player_lines, "running": self.running}, default=str))
+                "last": self.last, "heard": self.heard, "question": self.question, "plan": self.plan, "task_id": self.task_id, "player_lines": self.player_lines, "running": self.running}, default=str))
             tmp.replace(self.keep)
         except OSError as e:
             self._log({"kind": "error", "where": "save", "error": repr(e)})
@@ -246,7 +240,7 @@ class Project:
         self.given, self.turns, self.usd = int(d.get("given") or 0), int(d.get("turns") or 0), float(d.get("usd") or 0)
         self.last, self.heard = d.get("last"), list(d.get("heard") or [])
         self.question, self.task_id = d.get("question"), d.get("task_id")
-        self.player_lines = list(d.get("player_lines") or [])
+        self.player_lines, self.plan = list(d.get("player_lines") or []), d.get("plan")
         r = d.get("running")
         if r:
             self.last = {"text": r["text"], "mins": max(0.0, (float(d.get("played") or 0) - float(r.get("at") or 0)) / 60),
@@ -554,10 +548,10 @@ class Project:
                         result["wait"], result["why"] = float(args.get("minutes", 5)), args.get("why", "")
                         out = "ok; your turn ends here"
                     elif n == "ask_player":
-                        result["ask"] = {"text": str(args.get("question", "")).strip()[:1500],
-                                         "choices": [str(c)[:120] for c in args.get("choices") or []][:6],
-                                         "places": [p for p in args.get("places") or [] if isinstance(p, dict)][:12]}
-                        out = "asked; your turn ends here"
+                        q = questions.make(args)
+                        if q:
+                            result["ask"] = q
+                        out = "asked; your turn ends here" if q else "rejected: no question"
                     elif n == "finish":
                         result["finish"], result["done"] = True, bool(args.get("done"))
                         result["summary"] = str(args.get("summary", ""))
@@ -607,6 +601,8 @@ class Project:
             system += "\nPlaybooks saved by earlier projects (orders that worked; adapt places to this world):\n" + \
                 "\n".join(f"- {n} (when: {b.get('when')}; got: {b.get('result') or '?'}): " + " | ".join(b["orders"])
                           for n, b in list(books.items())[-12:])
+        if self.plan:
+            system += plans.for_project(self.plan["text"], self.speaker, self.plan.get("only"))
         system += "\n" + rules.prompt()
         if self.focused:
             system += mode.PROJECT.format(name=self.actor.name, speaker=self.speaker)

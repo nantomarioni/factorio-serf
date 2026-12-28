@@ -85,6 +85,11 @@ works and makes the same tasks; one given in the window is only talked about the
 world (`jev/tasks.py`). With mod 0.8.0 tasks can be renamed, - and + in the title bar size the Tasks and Ask windows, and
 the panel at the top left shrinks to one line or hides (Ctrl+Shift+H, its toolbar button or `/serf panel` brings it back).
 
+**Plan a build together** in the Ask window: "let's plan my utility science from Helmod" (or in your own words). The serf
+reads the Helmod plan, checks it against what your base makes, carries and has room for, and asks what's still open, several
+questions at once, with its own pick marked. What you leave for later is written down as a known limit. The finished plan is
+shown to you, and one click turns it into a task that builds it stage by stage and keeps to it (`jev/plans.py`).
+
 **Rules** hold for all its work and outrank what it would choose and the lessons it wrote: `@serf remember: branch off belts
 with splitters, never inserters` (or the same line in the Tasks window), `@serf rules` lists them, `@serf forget rule 2`
 drops one. A server's owner can set some for good with `SERF_RULES`, a JSON list (`jev/rules.py`).

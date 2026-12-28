@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .questions import HOW as QUESTIONS_HOW, SCHEMA as QUESTIONS, make as make_question
+
 log = logging.getLogger("jev.thinker")
 
 MODEL = "claude-opus-5-6"
@@ -178,19 +180,9 @@ TOOLS = [
     ("say", "Say a line in game chat now.", {"type": "object", "properties": {"text": {"type": "string"}},
                                              "required": ["text"]}),
     ("ask_player", "Ask the player something this order can't go on without, and end your turn: the order waits, as long "
-                   "as it takes, and comes back to you with the answer; other orders run meanwhile. They get a box on the "
-                   "screen with your question, a button for each choice, the places to look at on the map, and a field "
-                   "where they can type or pick places. Look first whether you can find it out yourself. Write the "
-                   "question for someone who hasn't followed your work: what you found, what you need to know and why, "
-                   "in plain words; give choices whenever you can guess the likely answers, and places for whatever you "
-                   "mention. Don't ask with say or a say step: nobody may see it.",
-     {"type": "object", "properties": {
-         "question": {"type": "string"},
-         "choices": {"type": "array", "items": {"type": "string"}, "description": "up to 6 complete answers, a few words "
-                                                                                  "each"},
-         "places": {"type": "array", "items": {"type": "object", "properties": {
-             "x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"}}, "required": ["x", "y"]}}},
-      "required": ["question"]}),
+                   "as it takes, and comes back to you with the answer; other orders run meanwhile. " + QUESTIONS_HOW +
+                   " Look first whether you can find it out yourself. Don't ask with say or a say step: nobody may see it.",
+     QUESTIONS),
     ("start_project", "For an order far bigger than one plan (a whole production chain from ore, several science "
                       "packs, oil to plastic, 'beat the game'): run it as a project instead. A project manager then "
                       "gives the character one order at a time until the goal is met, checking progress between "
@@ -413,11 +405,11 @@ class Thinker:
     async def _ask_player(self, args: dict) -> str:
         if not self.current or self.current.order_id is None:
             return "there's no order to hold for an answer: ask with say"
-        if not str(args.get("question") or "").strip():
+        q = make_question(args)
+        if not q:
             return "rejected: no question"
         self._plan_submitted, self._last_more = True, False
-        await self.on_plan({"goal": "ask the player", "steps": [], "more": False, "ask": {
-            "text": str(args["question"]).strip(), "choices": args.get("choices") or [], "places": args.get("places") or []}},
+        await self.on_plan({"goal": "ask the player", "steps": [], "more": False, "ask": q},
             self.current)
         return "asked; the order waits for the answer. End your turn."
 

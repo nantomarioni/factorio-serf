@@ -2807,6 +2807,127 @@ def test_rules():
 
 
 
+def test_question_parts():
+    from jev import questions
+    q = questions.make({"intro": "Two things.", "questions": [
+        {"short": "Copper", "question": "Too little: expand?", "options": [
+            {"label": "Expand", "note": "a mine", "recommended": True}, {"label": "Accept", "recommended": True}, "Later"]},
+        {"short": "Water", "question": "Which lake?", "places": [{"x": 1, "y": 2}, {"label": "no spot"}]}, {"question": " "}]})
+    check("questions: several, one recommended each, broken ones left out", len(q["parts"]) == 2 and q["choices"] == []
+          and [o["recommended"] for o in q["parts"][0]["options"]] == [True, False, False]
+          and q["parts"][0]["options"][2]["label"] == "Later" and q["places"] == [{"x": 1, "y": 2}], q)
+    check("questions: in words for chat and the models", q["text"] == "Two things.\n1. Copper: Too little: expand? "
+          "[Expand (recommended) / Accept / Later]\n2. Water: Which lake?", q["text"])
+    one = questions.make({"question": "Which farms?", "choices": ["all", "one"]})
+    check("questions: a single one the old way", one["text"] == "Which farms?" and one["choices"] == ["all", "one"]
+          and questions.make({}) is None and questions.make({"questions": []}) is None, one)
+    w = questions.with_surface(q, "gleba")
+    check("questions: places get their planet", w["parts"][1]["places"][0]["surface"] == "gleba" == w["places"][0]["surface"])
+
+
+def test_ground():
+    from jev import gamestate as gs
+    g = {"x0": -8, "y0": 0, "cell": 4, "rows": ["..~.", ".t#.", "..B."]}
+    w = gs.ground_words(g, 0, 0, 8, 12)
+    check("ground: free spots keep off water, cliffs and buildings, not trees", w.endswith("Free for 8x12: x -8..0, y 0..12")
+          and "nowhere" in gs.ground_words(g, 0, 0, 12, 4) and "     4 .t#." in w, w)
+
+
+def test_plans():
+    import asyncio
+    import tempfile
+    from types import SimpleNamespace
+    from jev import plans, questions
+    from jev.actor import Actor
+    d = Path(tempfile.mkdtemp())
+    P = {"title": "Utility science, 60/min", "goal": "60/min to the labs", "stages": [
+        {"title": "1. Packs", "build": "4 assemblers", "check": "packs come out"}, {"title": "Frames", "build": "4", "check": "x"}],
+        "later": ["copper caps it at 40/min"]}
+    ps = plans.Plans(d / "plans.json")
+    bad = 0
+    long = "\n".join(f"line {i} " + "x" * 90 for i in range(100))
+    pg = plans.pages(long, 2400)
+    check("plans: long ones go out in pieces, nothing lost", "\n".join(pg) == long and len(pg) == 5
+          and max(len(p) for p in pg) <= 2400, [len(p) for p in pg])
+    for x in ({**P, "place": "x" * 1300}, {**P, "stages": []}, {**P, "title": ""}, {**P, "stages": [{"title": "a"}]}):
+        try:
+            ps.put("nico", "c1", x)
+        except ValueError:
+            bad += 1
+    ps.put("nico", "c1", P)
+    again = plans.Plans(d / "plans.json")
+    again.load()
+    w = plans.words(again.of("nico", "c1"))
+    check("plans: kept per chat over a restart, incomplete ones refused", bad == 4 and "Stage 2: Frames" in w
+          and "Left for later:\n- copper caps" in w and again.of("nico", "c2") is None and not again.of("nico", "c1")["ready"], w)
+    check("plans: only stage 1 when that's what was asked", "ONLY STAGE 1" in plans.for_project(w, "nico", True)
+          and "ONLY STAGE 1" not in plans.for_project(w, "nico", False))
+
+    class G:
+        name, away, empty, tick, surface = "serf", False, False, 5_000_000, "gleba"
+
+        def __init__(self):
+            self.calls = []
+
+        def played(self):
+            return 0.0
+
+        async def say(self, t):
+            pass
+
+        async def call(self, op, **k):
+            self.calls.append((op, k))
+            return {"chat": k.get("chat")}
+
+    async def go():
+        a = Actor(G(), None, d, "serf", think=False)
+        a.asks_path, a.project_file, a.project_dir = d / "asks.json", d / "project.json", d / "project"
+        a.advisor = SimpleNamespace(plans=ps, asked={("nico", "c1"): questions.make({"questions": [
+            {"short": "Copper", "question": "Expand?", "options": [{"label": "Yes"}]}, {"short": "Water", "question": "Where?"}]})},
+            planet="gleba")
+        advised, started = [], []
+        a._advise = lambda *x: advised.append(x)
+
+        async def run(pr):
+            started.append(pr)
+        a._run_project = run
+        await a._after_advice("nico", "c1", 0)
+        box = a.open_questions()
+        a.chat_busy = [["nico", "why?", "c7"]]
+        a._save_asks()
+        b = Actor(G(), None, d, "serf", think=False)
+        b.asks_path = d / "asks.json"
+        b.load_asks()
+        again = []
+        b._advise = lambda *x: again.append(x)
+        b.resume_advice()
+        check("plans: a line it was answering when the app stopped is taken up again", again == [("nico", "why?", "c7")], again)
+        check("plans: the Ask window's questions go in the box, and outlive a restart", len(box) == 1 and len(box[0]["parts"]) == 2
+              and box[0]["player"] == "nico" and "chat" not in box[0] and b.open_questions() == box, box)
+        await a.answered("nico", "1. Copper: Yes\n2. Water: the lake", box[0]["id"])
+        check("plans: the answers are the next line of that chat", a.open_questions() == [] and advised == [
+            ("nico", "1. Copper: Yes\n2. Water: the lake", "c1")] and a.g.calls[-1][0] == "chat_ask", (advised, a.g.calls))
+        await a._after_advice("nico", "c1", 0)
+        check("plans: nothing is asked while it isn't ready", a.open_questions() == [])
+        ps.put("nico", "c1", {**P, "ready": True})
+        await a._after_advice("nico", "c1", 0)
+        q = a.open_questions()[0]
+        shown = a.g.calls[-1]
+        a.thinker = SimpleNamespace(stats=None)
+        await a.answered("nico", a.BUILD[1], q["id"])
+        await asyncio.sleep(0)
+        pr = a.project
+        check("plans: ready: shown, asked, and built as a task that has the plan", shown[0] == "chat_reply" and "Stage 1: Packs" in
+              shown[1]["text"] and [o["label"] for o in q["parts"][0]["options"]] == list(a.BUILD) and started == [pr]
+              and pr.plan["only"] and "Stage 1: Packs" in pr.plan["text"] and a.tasks.by[pr.task_id]["quiet"]
+              and json.loads((d / "project.json").read_text())["plan"] == pr.plan, (shown, q))
+        ps.put("nico", "c2", {**P, "ready": True})
+        said = a._build_plan("nico", ps.of("nico", "c2"), False)
+        check("plans: one big task at a time", "one big task at a time" in said and len(started) == 1, said)
+    asyncio.run(go())
+
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
