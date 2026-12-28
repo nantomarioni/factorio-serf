@@ -80,7 +80,15 @@ end
 ---------------------------------------------------------------------- the window
 local function window(p)
   local f = p.gui.screen[NAME]
-  return f and f.valid and f.body and f or nil  -- (not the one older versions drew)
+  return f and f.valid and f.body and f.body.main.head and f or nil  -- (not the one older versions drew)
+end
+
+-- The window's size, which the player sets with - and +: its width, and the height its two panes share.
+local SIZES = { { 480, 320 }, { 560, 400 }, { 700, 520 }, { 860, 680 }, { 1040, 840 } }
+local SPLIT = { even = { 0.57, "talk", "More talk" }, talk = { 0.25, "steps", "More steps" }, steps = { 0.8, "even", "Even" } }
+local function size_of(p, ui)
+  local w, h = util.fit(p, SIZES[ui.size or 2], 310, 230)
+  return w, h, SPLIT[ui.split or "even"]
 end
 
 local function act(what, extra)
@@ -91,7 +99,6 @@ end
 
 -- Bring a pane in line with rows = { { key, type, caption, tooltip, tags, ... } }: captions change in place, new rows go
 -- at the end, and only another order of rows draws it again. True when it has rows it didn't have.
-local WIDTH = 560
 local function build(pane, r, width)
   if r.type == "places" then
     local t = pane.add { type = "table", column_count = 4 }
@@ -256,16 +263,20 @@ local function draw(p)
   if not t then ui.current = nil end
   sync(f.body.side.list, ui, "list", list_rows(p, ui), 230)
   local main = f.body.main
+  local WIDTH = size_of(p, ui)
+  local head = main.head
+  if ui.renaming ~= ui.current then ui.renaming = nil end
+  head.title.visible, head.rename.visible, head.save.visible = not ui.renaming, ui.renaming ~= nil, ui.renaming ~= nil
   if t then
     ui.seen[ui.current] = t.rev
-    main.title.caption = bold(t.label .. "  " .. t.title)
-    main.title.tooltip = t.title
+    head.title.caption = bold(t.label .. "  " .. t.title)
+    head.title.tooltip = t.title
     main.status.caption = status_words(t)
     sync(main.subs, ui, "subs", sub_rows(ui, ui.current, t), WIDTH - 30)
     if sync(main.talk, ui, "talk", talk_rows(p, t), WIDTH - 30) then main.talk.scroll_to_bottom() end
   else
-    main.title.caption = bold("New task")
-    main.title.tooltip = ""
+    head.title.caption = bold("New task")
+    head.title.tooltip = ""
     main.status.caption = ui.from_chat and color("think", "From your chat: " .. ui.from_chat.title)
       or color("dim", "Write what you want done. The serf plans it, does it and answers here.")
     sync(main.subs, ui, "subs", {
@@ -279,6 +290,8 @@ local function draw(p)
   row.stop.visible = (on and true) or false
   row.first.visible = (t and t.status == "queued") or false
   row.again.visible = (t and not on) or false
+  row.rename.visible = (t and not ui.renaming) or false
+  row.split.visible = t ~= nil
   main.input.send.caption = t and (t.question and "Answer" or "Send") or "Start"
 end
 
@@ -287,7 +300,8 @@ local function open(p)
   if f then return f end
   if p.gui.screen[NAME] then p.gui.screen[NAME].destroy() end
   local ui = ui_of(p)
-  ui.drawn = {}
+  ui.drawn, ui.renaming = {}, nil
+  local WIDTH, height, split = size_of(p, ui)
   f = p.gui.screen.add { type = "frame", name = NAME, direction = "vertical" }
   local bar = f.add { type = "flow", direction = "horizontal" }
   bar.style.horizontal_spacing = 8
@@ -296,6 +310,7 @@ local function open(p)
   local grip = bar.add { type = "empty-widget", style = "draggable_space_header", ignored_by_interaction = true }
   grip.style.horizontally_stretchable = true
   grip.style.height = 24
+  util.size_buttons(bar, ui.size or 2, #SIZES, "serf_task")
   bar.add { type = "sprite-button", style = "frame_action_button", sprite = "utility/close",
     tooltip = "Close (Ctrl+Shift+J)", tags = act("close") }
 
@@ -305,12 +320,16 @@ local function open(p)
   side.style.width = 250
   side.add { type = "button", caption = "New task", tags = act("new") }.style.horizontally_stretchable = true
   local list = side.add { type = "scroll-pane", name = "list", horizontal_scroll_policy = "never" }
-  list.style.height = 500
+  list.style.height = height + 100
   list.style.horizontally_stretchable = true
 
   local main = body.add { type = "flow", name = "main", direction = "vertical" }
-  local title = main.add { type = "label", name = "title", caption = "" }
+  local head = main.add { type = "flow", name = "head", direction = "horizontal" }
+  local title = head.add { type = "label", name = "title", caption = "" }
   title.style.maximal_width = WIDTH
+  head.add { type = "textfield", name = "rename", tags = act("title"), visible = false,
+    tooltip = "Enter saves it" }.style.width = WIDTH - 90
+  head.add { type = "button", name = "save", caption = "Save", tags = act("save"), visible = false }.style.width = 80
   main.add { type = "label", name = "status", caption = "" }.style.maximal_width = WIDTH
   local row = main.add { type = "flow", name = "buttons", direction = "horizontal" }
   row.add { type = "button", name = "stop", caption = "Stop", tags = act("stop"), tooltip = "Stop this task only; what's built stays" }
@@ -318,12 +337,15 @@ local function open(p)
     tooltip = "To the front of the queue; the task running now is finished first" }
   row.add { type = "button", name = "again", caption = "Try again", tags = act("again"),
     tooltip = "It isn't right yet: the serf looks again and does what's missing" }
+  row.add { type = "button", name = "rename", caption = "Rename", tags = act("rename"), tooltip = "Another title for this task" }
+  row.add { type = "button", name = "split", caption = split[3], tags = act("split"),
+    tooltip = "How the window is shared between the steps and the conversation" }
   local subs = main.add { type = "scroll-pane", name = "subs", horizontal_scroll_policy = "never" }
   subs.style.width = WIDTH
-  subs.style.height = 230
+  subs.style.height = math.floor(height * split[1])
   local talk = main.add { type = "scroll-pane", name = "talk", horizontal_scroll_policy = "never" }
   talk.style.width = WIDTH
-  talk.style.height = 170
+  talk.style.height = height - math.floor(height * split[1])
   local input = main.add { type = "flow", name = "input", direction = "horizontal" }
   local field = input.add { type = "textfield", name = "field", text = ui.draft or "", tags = act("field"),
     tooltip = "Enter sends it" }
@@ -338,7 +360,10 @@ end
 
 local function close(p)
   local f = window(p)
-  if not f then return end
+  if not f then  -- (one an older version drew)
+    if p.gui.screen[NAME] then p.gui.screen[NAME].destroy() end
+    return
+  end
   local ui = ui_of(p)
   ui.draft, ui.location = f.body.main.input.field.text, f.location
   f.destroy()
@@ -392,6 +417,24 @@ pick.target("task", function(p, tag)
   if f then f.body.main.input.field.text = text else ui.draft = text end
 end)
 
+-- The new title goes to the app, which owns the tasks; it shows here at once.
+local function rename(p)
+  local f, ui = window(p), ui_of(p)
+  local t, agent = task_of(ui.current)
+  local text = f and one_line(f.body.main.head.rename.text):sub(1, 90) or ""
+  ui.renaming = nil
+  if t and text ~= "" and text ~= t.title then
+    local client = commands(p, agent)
+    if client and link.online(client) then
+      push(p, client, "rename", { agent = agent, id = t.id, text = text })
+      t.title = text
+    else
+      p.print("[serf] The serf's app isn't running, or this serf isn't yours.")
+    end
+  end
+  draw(p)
+end
+
 local function safely(p, fn, ...)
   local ok, err = pcall(fn, ...)
   if not ok then panel.gui_error(p, err) end
@@ -413,6 +456,21 @@ function tasks.on_click(e)
       if window(p) then close(p) else show(p) end
     elseif what == "close" then
       close(p)
+    elseif what == "size" or what == "split" then
+      if what == "size" then ui.size = math.max(1, math.min(#SIZES, (ui.size or 2) + t.by))
+      else ui.split = SPLIT[ui.split or "even"][2] end
+      close(p)
+      show(p)
+    elseif what == "rename" and ui.current then
+      local task = task_of(ui.current)
+      ui.renaming = ui.current
+      draw(p)
+      local field = window(p).body.main.head.rename
+      field.text = task and task.title or ""
+      field.focus()
+      field.select_all()
+    elseif what == "save" then
+      rename(p)
     elseif what == "send" then
       send(p)
     elseif what == "map" then
@@ -447,15 +505,19 @@ end
 
 function tasks.on_confirmed(e)
   local el = e.element
-  if not (el and el.valid and el.tags.serf_task == "field") then return end
+  if not (el and el.valid) then return end
+  local fn = el.tags.serf_task == "field" and send or el.tags.serf_task == "title" and rename
+  if not fn then return end
   local p = game.get_player(e.player_index)
-  safely(p, send, p)
+  safely(p, fn, p)
 end
 
 -- Twice a second: the running clock, and tasks the app never took.
 function tasks.refresh()
   for index, ui in pairs(storage.task_ui or {}) do
     local p = game.get_player(index)
+    -- a window left open over an update of the mod: its buttons no longer fit this code
+    if p and p.gui.screen[NAME] and not window(p) then safely(p, show, p) end
     if p and p.connected then
       local lost = false
       for i = #ui.new, 1, -1 do

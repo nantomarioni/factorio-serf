@@ -83,6 +83,10 @@ local function window(p)
   return f and f.valid and f or nil
 end
 
+-- The window's size, which the player sets with - and +: width and height of the conversation.
+local SIZES = { { 440, 300 }, { 520, 400 }, { 680, 540 }, { 860, 700 }, { 1040, 860 } }
+local function size_of(p, b) return util.fit(p, SIZES[b.size or 2], 240, 140) end
+
 local function act(what, id, extra)
   local t = { serf_chat = what, id = id }
   for k, v in pairs(extra or {}) do t[k] = v end
@@ -108,10 +112,11 @@ local function draw_list(p, f, b)
   if #b.list == 0 then box.add { type = "label", caption = color(DIM, "No chats yet") } end
 end
 
+local text_width = 480  -- set by each draw, right before it is used
 local function text_label(parent, caption)
   local l = parent.add { type = "label", caption = caption }
   l.style.single_line = false
-  l.style.maximal_width = 480
+  l.style.maximal_width = text_width
   return l
 end
 
@@ -163,6 +168,7 @@ local function draw(p)
   local f = window(p)
   if not f then return end
   local b = book_of(p)
+  text_width = size_of(p, b) - 40
   draw_messages(p, f, b)
   draw_list(p, f, b)
   local c = b.current and find(b, b.current)
@@ -173,6 +179,7 @@ local function open(p)
   local f = window(p)
   if f then return f end
   local b = book_of(p)
+  local width, height = size_of(p, b)
   f = p.gui.screen.add { type = "frame", name = NAME, direction = "vertical" }
   local bar = f.add { type = "flow", direction = "horizontal" }
   bar.style.horizontal_spacing = 8
@@ -181,6 +188,7 @@ local function open(p)
   local grip = bar.add { type = "empty-widget", style = "draggable_space_header", ignored_by_interaction = true }
   grip.style.horizontally_stretchable = true
   grip.style.height = 24
+  util.size_buttons(bar, b.size or 2, #SIZES, "serf_chat")
   bar.add { type = "sprite-button", style = "frame_action_button", sprite = "utility/close",
     tooltip = "Close (Ctrl+Shift+K)", tags = act("close") }
 
@@ -192,17 +200,17 @@ local function open(p)
     tooltip = "A new topic: it starts without what was said in the other chats" }
   new.style.horizontally_stretchable = true
   local list = side.add { type = "scroll-pane", name = "list", horizontal_scroll_policy = "never" }
-  list.style.height = 400
+  list.style.height = height
   list.style.horizontally_stretchable = true
 
   local main = body.add { type = "flow", name = "main", direction = "vertical" }
   local pane = main.add { type = "scroll-pane", name = "scroll", horizontal_scroll_policy = "never" }
-  pane.style.width = 520
-  pane.style.height = 400
+  pane.style.width = width
+  pane.style.height = height
   local input = main.add { type = "flow", name = "input", direction = "horizontal" }
   local field = input.add { type = "textfield", name = "field", text = b.draft or "", tags = act("field"),
     tooltip = "Enter sends it" }
-  field.style.width = 330
+  field.style.width = width - 190
   input.add { type = "button", caption = "Pick on map", tags = act("pick"),
     tooltip = "Click places in the world or on the map: each one goes into your message. Q when you're done" }.style.width = 95
   input.add { type = "button", name = "send", caption = "Send", tags = act("send") }.style.width = 80
@@ -274,6 +282,10 @@ function chat.on_click(e)
       if window(p) then close(p) else show(p) end
     elseif t.serf_chat == "close" then
       close(p)
+    elseif t.serf_chat == "size" then
+      b.size = math.max(1, math.min(#SIZES, (b.size or 2) + t.by))
+      close(p)
+      show(p)
     elseif t.serf_chat == "send" then
       send(p)
     elseif t.serf_chat == "map" then

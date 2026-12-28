@@ -16,7 +16,7 @@ from . import mode, progress
 from .game import awake, play_sleep, played
 from .thinker import TOOLS
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 LOOK_TOOLS = ("area", "find", "recipe", "free_space", "me", "production", "diagnose", "techs", "rates", "audit",
               "pipes", "network")
 ORDER_LIMIT = 45 * 60  # one order that runs longer is stopped and reported as unfinished

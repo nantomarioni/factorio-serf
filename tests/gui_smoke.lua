@@ -86,6 +86,7 @@ function Element.destroy(e)
   invalidate(e)
 end
 function Element.focus() end
+function Element.select_all() end
 function Element.scroll_to_bottom(e) assert(e.type == "scroll-pane", "scroll on a " .. e.type) end
 local function root(is_screen)
   local r = setmetatable({ type = "flow", valid = true, children = {}, _named = {}, is_screen = is_screen,
@@ -100,6 +101,9 @@ local player = { index = 1, name = "otterplex", valid = true, connected = true,
 function player.print(msg) printed[#printed + 1] = tostring(msg) end
 function player.is_shortcut_available(name) return player.shortcuts[name] or false end
 function player.set_shortcut_available(name, on) player.shortcuts[name] = on end
+player.toggled = {}
+function player.is_shortcut_toggled(name) return player.toggled[name] or false end
+function player.set_shortcut_toggled(name, on) player.toggled[name] = on end
 
 game = { tick = 0, connected_players = { player }, players = { player } }
 function game.get_player(i) return i == 1 and player or nil end
@@ -193,6 +197,31 @@ run("panel: thinking keeps its seconds at the right edge, apart from the moving 
   end
 end)
 
+run("panel: one line, hidden, and back", function()
+  storage.agents = { serf = serf(FULL) }
+  panel.refresh()
+  local function f() return player.gui.left.factorio_serf_panel end
+  local function click(what)
+    for _, c in ipairs(f().head.children) do
+      if c.tags.serf_panel == what then return panel.on_click({ element = c, player_index = 1 }) end
+    end
+    error("no " .. what)
+  end
+  assert(player.toggled["factorio-serf-panel"], "its toolbar button isn't lit")
+  click("small")
+  assert(#f().body.children == 1 and not f().buttons.visible, "small")
+  storage.asks = { [1] = { hidden = true, list = { {} } } }
+  panel.refresh()
+  assert(f().buttons.visible and f().buttons.answer and not f().buttons.ask.visible, "no Answer button when small")
+  storage.asks = nil
+  click("small")
+  assert(#f().body.children > 1 and f().buttons.ask.visible, "back to all of it")
+  click("hide")
+  assert(not f() and not player.toggled["factorio-serf-panel"], "hide")
+  panel.toggle(player)
+  assert(f(), "back")
+end)
+
 run("note: a wiki answer opens in a window with a close button, and a new one replaces it", function()
   panel.show_note(player, "plastic bars", "1 coal + 20 petroleum gas -> 2 plastic, in a chemical plant")
   panel.show_note(player, "red science", "1 copper plate + 1 gear, 5 s")
@@ -229,7 +258,8 @@ run("question box: opens, keeps what's typed, answers, and goes", function()
 end)
 
 run("tasks window: new task, steps in place, unfold, question, talk", function()
-  package.preload["scripts.util"] = nil
+  package.loaded["scripts.util"], package.preload["scripts.util"] = nil, nil
+  defines = defines or { direction = {}, entity_status = {} }
   local tasks = require("scripts.tasks")
   player.position, player.surface = { x = 1, y = 2 }, { name = "gleba" }
   storage.agents = { serf = serf(FULL) }
@@ -279,13 +309,35 @@ run("tasks window: new task, steps in place, unfold, question, talk", function()
   assert(SENT.act == "say" and SENT.id == "4", "a line under a task")
   click("stop")
   assert(SENT.act == "stop", "stop")
+  click("rename")
+  local name = win().body.main.head.rename
+  assert(name.visible and name.text == "clean the farms", "no field for the title")
+  name.text = "Farm cleanup"
+  tasks.on_confirmed({ element = name, player_index = 1 })
+  assert(SENT.act == "rename" and SENT.text == "Farm cleanup" and shows("#4  Farm cleanup") and not win().body.main.head.rename.visible, "rename")
+  win().body.main.input.field.text = "half a line"
+  local was = win().body.main.subs.style.width
+  player.display_resolution, player.display_scale = { width = 2560, height = 1440 }, 1
+  click("size", "+")
+  assert(win().body.main.subs.style.width > was and win().body.main.input.field.text == "half a line", "bigger, keeping the text")
+  for _ = 1, 3 do click("size", "+") end
+  assert(not find("size", "+").enabled, "+ goes on past the biggest")
+  player.display_resolution = { width = 1280, height = 720 }
+  tasks.toggle(player) tasks.toggle(player)
+  assert(win().body.main.subs.style.width <= 970, "wider than the screen")
+  local talk = win().body.main.talk.style.height
+  click("split")
+  assert(win().body.main.talk.style.height > talk, "more talk")
+  win().body.main.input.field.text = ""
   click("close")
   assert(not win(), "close")
   tasks.api_tasks({ agent = "serf", ids = { "4" }, changes = { { id = "4", base = 4, rev = 5, head = { status = "done", checked = "works", ended = 9 } } } })
   assert(printed[#printed]:find("done", 1, true), "its end wasn't told in chat")
   tasks.toggle(player)
   assert(shows("checked in the game"), "how much done is worth")
+  win().body.main.head.destroy()
   tasks.refresh()
+  assert(win().body.main.head, "a window from an older version stays, with dead buttons")
   click("new")
   win().body.main.input.field.text = "first"
   click("send")

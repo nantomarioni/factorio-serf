@@ -88,6 +88,7 @@ end
 
 function panel.refresh()
   storage.panel_hidden = storage.panel_hidden or {}
+  storage.panel_small = storage.panel_small or {}
   local brand = storage.brand or { title = "Serfs" }
   local names = {}
   for name in pairs(storage.agents) do names[#names + 1] = name end
@@ -113,25 +114,36 @@ end
 function panel.draw_left(p, cards, brand)
   do
     local on = #cards > 0
-    for _, s in ipairs { "factorio-serf-teach", "factorio-serf-chat" } do
+    for _, s in ipairs { "factorio-serf-teach", "factorio-serf-chat", "factorio-serf-tasks", "factorio-serf-panel" } do
       if p.is_shortcut_available(s) ~= on then p.set_shortcut_available(s, on) end
     end
+    local up = on and not storage.panel_hidden[p.index]
+    if p.is_shortcut_toggled("factorio-serf-panel") ~= up then p.set_shortcut_toggled("factorio-serf-panel", up) end
     local f = p.gui.left[NAME]
     if #cards == 0 or storage.panel_hidden[p.index] then
       if f then f.destroy() end
     else
-      if f and not (f.buttons and f.buttons.tasks) then f.destroy() f = nil end  -- a panel from an older version
+      if f and not f.head then f.destroy() f = nil end  -- a panel from an older version
       if not f then
-        f = p.gui.left.add { type = "frame", name = NAME, caption = brand.title, direction = "vertical" }
+        f = p.gui.left.add { type = "frame", name = NAME, direction = "vertical" }
         f.style.maximal_width = 440
+        local head = f.add { type = "flow", name = "head", direction = "horizontal" }
+        head.add { type = "label", name = "title", style = "frame_title" }
+        head.add { type = "empty-widget", name = "pad" }.style.horizontally_stretchable = true
+        head.add { type = "button", name = "small", style = "frame_action_button", tags = { serf_panel = "small" } }
+        head.add { type = "sprite-button", style = "frame_action_button", sprite = "utility/close",
+          tags = { serf_panel = "hide" }, tooltip = "Hide it (Ctrl+Shift+H or the toolbar button brings it back)" }
         f.add { type = "flow", name = "body", direction = "vertical" }
         local row = f.add { type = "flow", name = "buttons", direction = "horizontal" }
-        row.add { type = "button", caption = "Ask (Ctrl+Shift+K)", tags = { serf_chat = "toggle" },
+        row.add { type = "button", name = "ask", caption = "Ask (Ctrl+Shift+K)", tags = { serf_chat = "toggle" },
           tooltip = "A chat about your game: it looks at your factory and answers" }
         row.add { type = "button", name = "tasks", caption = "Tasks (Ctrl+Shift+J)", tags = { serf_task = "toggle" },
           tooltip = "Give your serf work, talk about it, and see each step it took" }
       end
-      f.caption = brand.title
+      local small = (storage.panel_small or {})[p.index] or false
+      f.head.title.caption = brand.title
+      f.head.small.caption = small and "+" or "-"
+      f.head.small.tooltip = small and "Show all of it" or "Only one line per serf"
       -- here, not in the cards: those are drawn again twice a second, and a click could fall between two buttons
       local row, book = f.buttons, storage.asks and storage.asks[p.index]
       local waits = book and book.hidden and #book.list > 0
@@ -141,11 +153,19 @@ function panel.draw_left(p, cards, brand)
       elseif row.answer and not waits then
         row.answer.destroy()
       end
+      row.ask.visible, row.tasks.visible = not small, not small
+      row.visible = not small or (waits and true or false)
       local body = f.body
       body.clear()
       for i, a in ipairs(cards) do
-        if i > 1 then body.add { type = "line" } end
-        panel.draw_strip(body, a)
+        if small then
+          local long, _, c = state_of(a)
+          local l = body.add { type = "label", caption = color(a.color, "[font=default-bold]" .. a.name .. "[/font]") .. "  " .. color(c, long) }
+          l.style.maximal_width = 300
+        else
+          if i > 1 then body.add { type = "line" } end
+          panel.draw_strip(body, a)
+        end
       end
     end
   end
@@ -209,6 +229,15 @@ function panel.on_click(e)
   local el = e.element
   if not (el and el.valid) then return end
   local p = game.get_player(e.player_index)
+  local what = el.tags.serf_panel
+  if what == "small" then
+    storage.panel_small = storage.panel_small or {}
+    storage.panel_small[p.index] = not storage.panel_small[p.index]
+    return panel.refresh()
+  elseif what == "hide" then
+    p.print("[serf] Panel hidden. Ctrl+Shift+H or its toolbar button brings it back; your serf still asks when it needs you.")
+    return panel.toggle(p)
+  end
   local name = el.name  -- read once: closing a window destroys the button that was clicked
   if name == NOTE .. "_close" and p.gui.screen[NOTE] then p.gui.screen[NOTE].destroy() end
 end

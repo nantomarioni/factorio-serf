@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 log = logging.getLogger("jev.chat_reader")
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 ACTIONS = ("new_job", "add_to_queued", "change_running", "note_running", "reopen", "stop", "answer", "ask_planner",
            "wiki", "todo", "none")
 PLAYBOOKS = ("fix", "deliver", "plan")

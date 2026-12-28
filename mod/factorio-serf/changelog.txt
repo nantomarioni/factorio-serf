@@ -1,4 +1,17 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.8.0
+Date: 2026-12-28
+  Features:
+    - Tasks and Ask windows: - and + in the title bar change their size. In a task, "More talk" / "More steps" shares the space.
+    - Rename a task.
+    - The panel at the top left can be made one line per serf, or hidden (Ctrl+Shift+H or the toolbar button brings it back).
+    - Toolbar buttons for the Tasks window and the panel.
+    - Belts keep off a farm's planting plots where they can. When no route is free, the serf now learns exactly which trees or poles are in the way and where landfill would help.
+  Bugfixes:
+    - The serf couldn't pick up a farm's plants from more than 10 tiles away: it stood still and gave up. Now it walks there.
+    - A belt line can go straight on from the belt it continues.
+    - A Tasks window left open over an update of the mod is drawn again.
+---------------------------------------------------------------------------------------------------
 Version: 0.7.0
 Date: 2026-12-28
   Features:

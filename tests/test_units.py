@@ -2747,8 +2747,12 @@ def test_tasks_window():
         await until(lambda: c.status == "done")
         check("tasks: stop ends only that task", (b.status, c.status, a.orders[-3].status) == ("cancelled", "done", "done"),
               (b.status, c.status))
+        await a._task_event({"act": "rename", "agent": "serf", "player": "nico", "id": str(c.id), "text": " Third   job "})
         a.tasks._saved_t = 0
         await a.tasks.sync()
+        check("tasks: a new title, on the panel too", a.g.mod.by[str(c.id)]["head"]["title"] == "Third job"
+              and a._title(c, 70) == "Third job" and a._title(b, 70) == '"job b"',
+              (a.g.mod.by[str(c.id)]["head"], a._title(c, 70), a._title(b, 70)))
         z = actor()
         z.tasks.load()
         z.next_id = 9
@@ -2759,7 +2763,7 @@ def test_tasks_window():
         ob = z.order_by_id(b.id)
         await until(lambda: ob.status == "done")
         check("tasks: after a restart they're all there, and one can be tried again", set(z.g.mod.by) == {"1", "2", "3", "4"}
-              and ob.status == "done" and "job b" in z.asked_for[-1] and z.g.lines == [], (z.g.mod.by.keys(), ob.status))
+              and z.g.mod.by[str(c.id)]["head"]["title"] == "Third job" and ob.status == "done" and "job b" in z.asked_for[-1] and z.g.lines == [], (z.g.mod.by.keys(), ob.status))
         loop.cancel()
         lz.cancel()
     try:

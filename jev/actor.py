@@ -145,7 +145,7 @@ def fixed_words(fixed: list[str]) -> str:
 
 
 # short names players use: --model / "@serf use sonnet" (jev/cli.py takes the same)
-MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+MODELS = {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
           "fable": "claude-fable-5-1"}
 
 
@@ -1034,6 +1034,10 @@ class Actor(FastPaths):
             return await self._task_new(speaker, text, ev)
         t = self.tasks.by.get(str(ev.get("id")))
         if not t:
+            return
+        if act == "rename":
+            t["title"] = title_of(text) or t["title"]
+            t["named"] = True
             return
         pr = self.project if self.project and getattr(self.project, "task_id", None) == t["id"] else None
         if t.get("project"):
@@ -2448,6 +2452,11 @@ class Actor(FastPaths):
         if v and v.get("order") == o.id and i < len(v["states"]):
             v["states"][i] = state
 
+    def _title(self, o: Order, n: int) -> str:
+        """An order in short: the title the player gave its task, else its own words."""
+        t = self.tasks.by.get(str(o.id)) or {}
+        return t["title"] if t.get("named") else brief(o.text, n)
+
     def _board(self) -> dict:
         """What the Serf tasks window shows (the mod's board op): the order it's on with its plan's steps, the queue,
         what finished lately (live test: "I want to see the full list" of what it's doing)."""
@@ -2465,7 +2474,7 @@ class Actor(FastPaths):
         if asks:
             b["asks"] = asks
         if cur:
-            b["now"] = {"id": cur.id, "text": brief(cur.text, 150), "status": cur.status, "secs": int(time.time() - cur.t)}
+            b["now"] = {"id": cur.id, "text": self._title(cur, 150), "status": cur.status, "secs": int(time.time() - cur.t)}
             if cur.asked:  # it asked the player something on this order
                 b["now"]["needs"] = cur.asked[:160]
             v = getattr(self, "view", None)
@@ -2479,7 +2488,7 @@ class Actor(FastPaths):
         while the serf replanned an order; the state was a leftover in the save)."""
         cur = self.current if self.current and self.current.status in ("working", "thinking") else None
         if cur:
-            return ("thinking" if cur.status == "thinking" else "working"), f"#{cur.id} {brief(cur.text, 70)}"
+            return ("thinking" if cur.status == "thinking" else "working"), f"#{cur.id} {self._title(cur, 70)}"
         if self.thinker and self.thinker.busy:
             return "thinking", ""
         return "waiting", ""

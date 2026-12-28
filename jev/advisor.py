@@ -19,7 +19,7 @@ from . import gamestate as gs
 
 log = logging.getLogger("jev.advisor")
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 OUT_MAX = 24000  # characters of one tool reply
 WINDOW_MAX = 5800  # the mod's window takes 6000
 

@@ -12,6 +12,7 @@ local chat = require("scripts.chat")
 local ask = require("scripts.ask")
 local pick = require("scripts.pick")
 local tasks = require("scripts.tasks")
+local route = require("scripts.route")
 local triggers = require("scripts.triggers")
 local marks = require("scripts.marks")
 local late = require("scripts.late")
@@ -966,7 +967,7 @@ end
 
 -- Dev helper: run Lua in mod context (RCON only). Returns whatever the chunk returns.
 API.eval = function(req)
-  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick, tasks = tasks }, { __index = _G }))
+  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick, tasks = tasks, route = route }, { __index = _G }))
   if not fn then error(err) end
   return { result = fn() }
 end
@@ -1170,10 +1171,13 @@ end
 script.on_event(defines.events.on_lua_shortcut, function(e)
   if e.prototype_name == "factorio-serf-teach" then teach(game.get_player(e.player_index)) end
   if e.prototype_name == "factorio-serf-chat" then chat.toggle(game.get_player(e.player_index)) end
+  if e.prototype_name == "factorio-serf-tasks" then tasks.toggle(game.get_player(e.player_index)) end
+  if e.prototype_name == "factorio-serf-panel" then panel.toggle(game.get_player(e.player_index)) end
 end)
 script.on_event("factorio-serf-chat", function(e) chat.toggle(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-teach", function(e) teach(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-tasks", function(e) tasks.toggle(game.get_player(e.player_index)) end)
+script.on_event("factorio-serf-panel", function(e) panel.toggle(game.get_player(e.player_index)) end)
 script.on_event(defines.events.on_gui_click, function(e)
   chat.on_click(e)
   ask.on_click(e)
@@ -1260,6 +1264,8 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
     ask.show(p)
   elseif sub == "tasks" then
     tasks.toggle(p)
+  elseif sub == "panel" then
+    panel.toggle(p)
   elseif sub == "list" then
     local lines = {}
     for name, a in pairs(storage.agents) do
@@ -1276,6 +1282,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
       .. "  /serf remove [name]: send yours away (you get its items).  /serf list: who's here.\n"
       .. "  /serf tasks (or Ctrl+Shift+J): give your serf work, talk about it, see each step it took.\n"
       .. "  /serf chat (or Ctrl+Shift+K): ask about your game, in a window.\n"
+      .. "  /serf panel (or Ctrl+Shift+H): hide or show the panel at the top left.\n"
       .. "  /serf answer: the question your serf is waiting on, back on the screen.\n"
       .. "  Talk to it in chat: @serf build more iron smelting")
   end

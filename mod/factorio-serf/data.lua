@@ -27,6 +27,36 @@ data:extend {
     consuming = "none",
     action = "lua",
   },
+  {
+    type = "shortcut",
+    name = "factorio-serf-tasks",
+    order = "z[serf]-c",
+    action = "lua",
+    associated_control_input = "factorio-serf-tasks",
+    icon = "__base__/graphics/icons/signal/signal-checked-green.png",
+    icon_size = 64,
+    small_icon = "__base__/graphics/icons/signal/signal-checked-green.png",
+    small_icon_size = 64,
+  },
+  -- The panel at the top left: hide or show it
+  {
+    type = "custom-input",
+    name = "factorio-serf-panel",
+    key_sequence = "CONTROL + SHIFT + H",
+    consuming = "none",
+    action = "lua",
+  },
+  {
+    type = "shortcut",
+    name = "factorio-serf-panel",
+    order = "z[serf]-d",
+    action = "lua", toggleable = true,
+    associated_control_input = "factorio-serf-panel",
+    icon = "__base__/graphics/icons/signal/signal_S.png",
+    icon_size = 64,
+    small_icon = "__base__/graphics/icons/signal/signal_S.png",
+    small_icon_size = 64,
+  },
   -- "Pick on map" in the serf's windows (scripts/pick.lua): click a place, its coordinates go into the text
   {
     type = "selection-tool",

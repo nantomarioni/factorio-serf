@@ -241,12 +241,15 @@ H.mine = {
 
     local want = args.count or (job.resource and 10 or 1)
     -- Ore, trees and rocks need mining range; buildings can be picked up from full reach.
-    local close = job.resource or e.type == "tree" or e.type == "simple-entity"
+    -- (a farm's crops too: from a building's reach the mining never started, and the serf couldn't clear a way through
+    -- a farm, 28 Dec 2026)
+    local crop = e.type == "plant"
+    local close = job.resource or crop or e.type == "tree" or e.type == "simple-entity"
     local reach = close and c.resource_reach_distance or c.reach_distance
     -- A tree or rock the game lets it mine from here needs no walk: can_reach_entity counts the rock's size (a big
     -- rock can be mined from 3.1 tiles, a huge one from 4), and 30 Oct's boxed-in serf failed every rock it could
     -- have mined with "no path", walking to 2.2 tiles of the centre first.
-    local near = (close and not job.resource and c.can_reach_entity(e)) or approach(a, job, e.position, reach - 0.5)
+    local near = (close and not job.resource and not crop and c.can_reach_entity(e)) or approach(a, job, e.position, reach - 0.5)
     if near == nil then return nil end
     if type(near) == "table" then return near end
 
@@ -281,7 +284,7 @@ H.mine = {
     c.mining_state = { mining = true, position = e.position }
     local prog = c.character_mining_progress
     -- (ore, trees and rocks start over after every unit: only a building's mining starting over means trouble)
-    if not job.resource and e.type ~= "tree" and e.type ~= "simple-entity" and job.last_progress
+    if not job.resource and not crop and e.type ~= "tree" and e.type ~= "simple-entity" and job.last_progress
         and prog + 0.05 < job.last_progress then
       job.resets = (job.resets or 0) + 1
       if job.resets >= 3 then
@@ -1950,7 +1953,14 @@ H.connect = {
         ropts.max_nodes = math.min(120000, 4 * math.max(6000, 100 * d))
         path, err = route.find(c.surface, from, to, ropts)
       end
-      if not path then return fail("can't route " .. item .. ": " .. err) end
+      if not path then
+        -- Which things to clear for it? "18 trees and 4 poles" around it had the serf move the wrong pole and give up.
+        ropts.open, ropts.max_nodes = true, ropts.max_nodes or 30000
+        local through = route.find(c.surface, from, to, ropts)
+        local words = through and route.opening_words(through)
+        return fail("can't route " .. item .. ": " .. (words and "something is in the way. The same connect works after you "
+          .. words or err))
+      end
       if job.join_into then path[#path] = nil end -- the belt it feeds is already there
       if #path == 0 then return ok("already connected: " .. xystr(from) .. " is next to the belt it feeds") end
       local SIGN = function(v) return v > 0 and 1 or (v < 0 and -1 or 0) end

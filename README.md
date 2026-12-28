@@ -82,7 +82,8 @@ task, talk about it below it, and answer its questions there. Each task has a fe
 serf took, what came of it and where on the map. "Done" says whether the result was checked in the game. Stop, Try again
 and Do this next are per task. "Make this a task" under an answer in the Ask window hands that over. The game's chat still
 works and makes the same tasks; one given in the window is only talked about there. The app keeps the last 25 tasks per
-world (`jev/tasks.py`).
+world (`jev/tasks.py`). With mod 0.8.0 tasks can be renamed, - and + in the title bar size the Tasks and Ask windows, and
+the panel at the top left shrinks to one line or hides (Ctrl+Shift+H, its toolbar button or `/serf panel` brings it back).
 
 When the serf can't go on without you, its **question stays on the screen** until you answer (mod 0.6.0): buttons for
 the likely answers, places to look at on the map, and a field for your own words. **Pick on map** lets you click places,

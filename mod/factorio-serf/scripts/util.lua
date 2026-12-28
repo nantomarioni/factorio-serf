@@ -147,6 +147,24 @@ function util.show_place(p, t)
     time_to_live = 60 * 15 }
 end
 
+-- A window's { width, height } made to fit the player's screen; w and h are what the rest of the window takes.
+function util.fit(p, size, w, h)
+  local res, scale = p.display_resolution, p.display_scale or 1
+  if not res then return size[1], size[2] end
+  return math.max(420, math.min(size[1], math.floor(res.width / scale) - w)),
+    math.max(260, math.min(size[2], math.floor(res.height / scale) - h))
+end
+
+-- The - and + in a window's title bar (Factorio has no windows you can drag bigger).
+function util.size_buttons(bar, size, most, tag)
+  for _, b in ipairs { { "-", -1, "Smaller" }, { "+", 1, "Bigger" } } do
+    local el = bar.add { type = "button", style = "frame_action_button", caption = b[1], tooltip = b[3] .. " window",
+      tags = { [tag] = "size", by = b[2] } }
+    el.style.padding = 0
+    el.enabled = size + b[2] >= 1 and size + b[2] <= most
+  end
+end
+
 -- The tiles under a building at p it can't stand on (water, mostly): { {x, y, name}, ... } and how many tiles it
 -- covers. can_place_entity only says no, and what got named was whatever else lay there: an agricultural tower whose
 -- corner was in Gleba's shallows was "blocked by" its own ghost, so the serf tried spot after spot (27 Dec 2026).
@@ -170,6 +188,21 @@ function util.bad_ground(surface, name, p, dir)
     end
   end
   return bad, n
+end
+
+-- Whether landfill can go on a tile (Gleba's shallows yes, its deep lakes no).
+function util.takes_landfill(t)
+  local as = prototypes.item.landfill and prototypes.item.landfill.place_as_tile_result
+  if not (as and t.valid) then return false end
+  if as.tile_condition and #as.tile_condition > 0 then
+    local fits = false
+    for _, c in ipairs(as.tile_condition) do if c.name == t.name then fits = true end end
+    if not fits then return false end
+  end
+  local hits = false
+  for layer in pairs(as.condition.layers) do if t.collides_with(layer) then hits = true end end
+  if as.invert then hits = not hits end
+  return not hits
 end
 
 -- The same in words, nil when the ground is fine.

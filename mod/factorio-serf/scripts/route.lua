@@ -41,17 +41,52 @@ end
 
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 
+-- A farm's planting grid. An agricultural tower plants one crop in each 3x3 plot around it, and anything built in a
+-- plot costs it that whole plot. So a line should enter as few plots as it can, and use those where something stands
+-- already (the player's own seed belt runs up one strip of plots, mostly underground; 28 Dec 2026).
+-- plots(surface, x1, y1, x2, y2) -> function(x, y): the key of the plot at a tile that can still grow something, or nil.
+local NOT_BUILT = { "plant", "resource", "character", "corpse", "item-entity", "entity-ghost", "tile-ghost" }
+function route.plots(surface, x1, y1, x2, y2)
+  local towers = {}
+  for _, t in pairs(surface.find_entities_filtered { area = { { x1 - 14, y1 - 14 }, { x2 + 14, y2 + 14 } },
+      type = "agricultural-tower" }) do
+    local okR, r = pcall(function() return t.prototype.agricultural_tower_radius end)
+    local okS, s = pcall(function() return t.prototype.growth_grid_tile_size end)
+    towers[#towers + 1] = { x = t.position.x, y = t.position.y, r = okR and r or 3, s = okS and s or 3 }
+  end
+  if #towers == 0 then return nil end
+  local good = {}
+  return function(x, y)
+    for i, t in ipairs(towers) do
+      local px, py = math.floor((x + 0.5 - t.x) / t.s + 0.5), math.floor((y + 0.5 - t.y) / t.s + 0.5)
+      if math.abs(px) <= t.r and math.abs(py) <= t.r and not (px == 0 and py == 0) then
+        local cx, cy, h = t.x + px * t.s, t.y + py * t.s, t.s / 2 - 0.1
+        local k = cx .. "," .. cy
+        if good[k] == nil then
+          local area = { { cx - h, cy - h }, { cx + h, cy + h } }
+          good[k] = surface.count_entities_filtered { area = area, type = NOT_BUILT, invert = true, limit = 1 } == 0
+            and (surface.count_entities_filtered { area = area, type = "plant", limit = 1 } > 0
+              or surface.get_tile(math.floor(cx), math.floor(cy)).name:find("soil", 1, true) ~= nil)
+        end
+        if good[k] then return k end
+      end
+    end
+  end
+end
+local PLOT_COST, TREE_COST, FILL_COST, POLE_COST = 6, 8, 10, 14
+
 -- The tile an open belt end (a belt, an underground exit, a splitter) points into: a new belt laid there would take
 -- that end's items, side-loaded or head on. b4: an iron feed ran straight down past the copper tap's end, copper
 -- side-loaded onto it, and the green chain starved for 30 minutes on a belt with copper on both lanes.
 local BELT_T = { "transport-belt", "underground-belt", "splitter", "loader", "loader-1x1" }
-local function fed_by_belt_end(surface, x, y)
+local function fed_by_belt_end(surface, x, y, sx, sy)
   for _, b in pairs(surface.find_entities_filtered { area = { { x - 1.5, y - 1.5 }, { x + 2.5, y + 2.5 } }, type = BELT_T }) do
     local v = ({ [defines.direction.north] = { 0, -1 }, [defines.direction.east] = { 1, 0 },
                  [defines.direction.south] = { 0, 1 }, [defines.direction.west] = { -1, 0 } })[b.direction]
     local into = v and not (b.type == "underground-belt" and b.belt_to_ground_type == "input")
       and not (b.type:find("loader") and b.loader_type == "input")
-    if into then
+    -- (the belt the line starts on is part of it: it may go straight on from there)
+    if into and not (math.floor(b.position.x) == sx and math.floor(b.position.y) == sy) then
       local offs = { 0 }
       if b.type == "splitter" then offs = { -0.5, 0.5 } end
       for _, o in ipairs(offs) do
@@ -72,6 +107,8 @@ end
 -- a belt head-on into the belt there). goal_join: the goal is an existing belt the line feeds; nothing lands on it.
 -- belt: a belt line, which keeps off tiles an open belt end points into (except its own two ends).
 -- start_dir = {dx, dy}: the way items arrive into the start tile; an underground entrance there faces that way.
+-- open: also go through what can be cleared (trees, crops, rocks, poles, water that takes landfill), for a price. The path
+-- then has `clear` = { { name, x, y, by } } and `fill` = { { x, y } }: what has to be done before it can be laid.
 function route.find(surface, from, to, opts)
   local sx, sy = math.floor(from.x), math.floor(from.y)
   local gx, gy = math.floor(to.x), math.floor(to.y)
@@ -135,12 +172,47 @@ function route.find(surface, from, to, opts)
       } and surface.count_entities_filtered { area = { { x + 0.2, y + 0.2 }, { x + 0.8, y + 0.8 } },
         type = { "resource", "character", "corpse", "item-entity", "entity-ghost", "tile-ghost" }, invert = true,
         limit = 1 } == 0 and not other_fluid_near(x, y)
-        and not (opts.belt and not ends[k] and fed_by_belt_end(surface, x, y)))
+        and not (opts.belt and not ends[k] and fed_by_belt_end(surface, x, y, sx, sy)))
     end
     return cache[k]
   end
-  if not free(sx, sy) then return nil, "start tile " .. sx .. "," .. sy .. " is blocked" end
-  if not free(gx, gy) then return nil, "end tile " .. gx .. "," .. gy .. " is blocked" end
+  local openings = {}
+  -- What stands in the way at a tile, when all of it can be cleared: { cost, things = {..}, fill }, or false.
+  local function opening(x, y)
+    local k = key(x, y)
+    if not opts.open or (opts.avoid and opts.avoid[k]) then return false end
+    if openings[k] == nil then
+      local o = { cost = 0, things = {} }
+      for _, e in pairs(surface.find_entities_filtered { area = { { x + 0.05, y + 0.05 }, { x + 0.95, y + 0.95 } },
+          type = { "resource", "character", "corpse", "item-entity", "entity-ghost", "tile-ghost" }, invert = true }) do
+        local t = e.type
+        local c = (t == "tree" or t == "plant" or (t == "simple-entity" and e.minable)) and TREE_COST
+          or (t == "electric-pole" and e.force == opts.force) and POLE_COST
+        if not c then o = false break end
+        o.cost = o.cost + c
+        o.things[#o.things + 1] = { name = e.name, x = e.position.x, y = e.position.y, pole = t == "electric-pole",
+          by = t == "electric-pole" and e.last_user and e.last_user.name or nil }
+      end
+      if o and #util.bad_ground(surface, opts.entity, { x = x + 0.5, y = y + 0.5 }) > 0 then
+        if util.takes_landfill(surface.get_tile(x, y)) then o.fill, o.cost = true, o.cost + FILL_COST else o = false end
+      end
+      if o and o.cost == 0 then o = false end  -- nothing to clear: it's a wall for another reason
+      openings[k] = o
+    end
+    return openings[k]
+  end
+  local function usable(x, y)
+    if free(x, y) then return 0 end
+    local o = opening(x, y)
+    return o and o.cost
+  end
+  if not usable(sx, sy) then return nil, "start tile " .. sx .. "," .. sy .. " is blocked" end
+  if not usable(gx, gy) then return nil, "end tile " .. gx .. "," .. gy .. " is blocked" end
+  local plot = route.plots(surface, math.min(sx, gx), math.min(sy, gy), math.max(sx, gx), math.max(sy, gy))
+  local function plot_cost(x, y, fx, fy)
+    local k = plot and plot(x, y)
+    return (k and k ~= plot(fx, fy)) and PLOT_COST or 0
+  end
   local h = {}
   local came, g = {}, {}
   g[key(sx, sy)] = 0
@@ -264,6 +336,19 @@ function route.find(surface, from, to, opts)
           out[#out - 1].ug, out[#out - 1].dir = "input", path[i].d
         end
       end
+      if opts.open then
+        out.clear, out.fill = {}, {}
+        local seen = {}
+        for i = #path, 1, -1 do
+          local x, y = path[i].pos.x, path[i].pos.y
+          local o = not free(x, y) and opening(x, y)
+          for _, t in ipairs(o and o.things or {}) do
+            local id = t.name .. t.x .. "," .. t.y
+            if not seen[id] then seen[id] = true out.clear[#out.clear + 1] = t end
+          end
+          if o and o.fill then out.fill[#out.fill + 1] = { x, y } end
+        end
+      end
       return out
     end
     expanded = expanded + 1
@@ -273,35 +358,41 @@ function route.find(surface, from, to, opts)
       local k = key(x, y)
       local straight = not n.dir or (n.dir[1] == d[1] and n.dir[2] == d[2])
       local sf, gf = opts.start_forbid, opts.goal_forbid
+      local pass = usable(x, y)
       if is_exit and not straight then
         -- an exit only leads straight on
       elseif (sf and not n.dir and sf[1] == d[1] and sf[2] == d[2])
           or (gf and x == gx and y == gy and gf[1] == d[1] and gf[2] == d[2]) then
         -- head-on into a belt
-      elseif free(x, y) then
+      elseif pass then
         -- Turns cost a little extra so routes come out straight.
         local turn = (n.dir and (n.dir[1] ~= d[1] or n.dir[2] ~= d[2])) and 0.5 or 0
-        local cost = g[nk] + 1 + turn
+        local cost = g[nk] + 1 + turn + pass + plot_cost(x, y, n.x, n.y)
         if g[k] == nil or cost < g[k] then
           g[k] = cost
           came[k] = { prev = nk, pos = { x = x, y = y } }
           local hh = math.abs(gx - x) + math.abs(gy - y)
           push(h, { x = x, y = y, dir = d, f = cost + hh, h = hh })
         end
-      elseif hop and straight and not is_exit then
-        -- Blocked ahead: go under, to the nearest free tile within reach.
+      end
+      -- Blocked ahead: go under, to the nearest free tile within reach. Under a farm's plots, or past what would have to
+      -- be cleared, every reach is worth a look.
+      local under = plot and plot(x, y)
+      if hop and straight and not is_exit and (pass ~= 0 or under) then
         for j = 2, hop.reach do
           local ex, ey = n.x + d[1] * j, n.y + d[2] * j
-          if free(ex, ey) and not (opts.goal_join and ex == gx and ey == gy) then
+          local out_ok = usable(ex, ey)
+          if out_ok and not (opts.goal_join and ex == gx and ey == gy) then
             local ek = key(ex, ey)
-            local cost = g[nk] + j + 3 -- undergrounds cost items: prefer the surface when it's close
+            -- undergrounds cost items: prefer the surface when it's close
+            local cost = g[nk] + j + 3 + out_ok + plot_cost(ex, ey, n.x, n.y)
             if (g[ek] == nil or cost < g[ek]) and tunnel_ok(n.x, n.y, d, j) then
               g[ek] = cost
               came[ek] = { prev = nk, pos = { x = ex, y = ey }, hop = true, d = d }
               local hh = math.abs(gx - ex) + math.abs(gy - ey)
               push(h, { x = ex, y = ey, dir = d, exit = true, f = cost + hh, h = hh })
             end
-            break
+            if not (opts.open or plot) then break end
           end
         end
       end
@@ -309,6 +400,23 @@ function route.find(surface, from, to, opts)
     ::continue::
   end
   return nil, why_not("no route (blocked)")
+end
+
+-- An open path's clear and fill, in words a planner can act on. nil when there's nothing to do first.
+function route.opening_words(path)
+  local parts = {}
+  for i, t in ipairs(path.clear or {}) do
+    if i > 14 then parts[#parts + 1] = (#path.clear - 14) .. " more" break end
+    parts[#parts + 1] = t.name .. " at " .. string.format("%g,%g", math.floor(t.x) + 0.5, math.floor(t.y) + 0.5)
+      .. (t.pole and (" (" .. (t.by and "built by " .. t.by .. ", " or "") .. "put it back beside the line so nothing loses power)") or "")
+  end
+  local s = #parts > 0 and "pick up " .. table.concat(parts, ", ") or ""
+  if #(path.fill or {}) > 0 then
+    local ts = {}
+    for i, t in ipairs(path.fill) do if i <= 60 then ts[i] = "[" .. t[1] .. "," .. t[2] .. "]" end end
+    s = s .. (s ~= "" and "; and " or "") .. "landfill tiles=[" .. table.concat(ts, ",") .. "]"
+  end
+  return s ~= "" and s or nil
 end
 
 return route
