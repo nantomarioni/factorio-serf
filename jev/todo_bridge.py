@@ -89,7 +89,7 @@ class TodoBridge:
             if tid in ids:
                 continue
             o = self.a.order_by_id(oid)
-            if o and o.status in ("new", "working", "thinking"):
+            if o and o.status in ("new", "working", "thinking", "asking"):
                 await self.a.drop_order(o, "its Todo task was removed, reassigned or ticked off")
             self.by_task.pop(tid, None)
             self.sig.pop(tid, None)
@@ -139,6 +139,8 @@ class TodoBridge:
             queued = [x for x in self.a.orders if x.status == "new"]
             k = self.a.queue_position(o, queued)
             return f"{name} · queued, #{k} in line", "info", subtasks
+        if o.status == "asking":
+            return f"{name} · needs you: {(o.question or {}).get('text', '')[:120]}", "attention", subtasks
         if o.status == "done":
             return f"{name} · done", "success", subtasks
         if o.status == "failed":

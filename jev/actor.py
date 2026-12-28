@@ -95,12 +95,15 @@ class Order:
     multi: bool = False  # several jobs in one message: the planner sorts them out, not the quick paths
     reopened: int = 0  # times a player said it isn't done after it finished
     fail_reason: str = ""  # why it gave up, in a line (said, and given when asked what it couldn't finish)
+    parked: bool = False  # its last run ended in a question
     todo_id: int | None = None  # its task in Todo List (jev/todo_bridge.py)
     todo_rank: int = 0  # the task's place in that list (orders from tasks run in list order, after chat orders)
     ended_t: float = 0.0
     quick_plan: dict | None = None  # the plan a fast path ran (re-checked when it's reopened)
     project: "Project | None" = None  # the project that gave this order (jev/project.py)
+    question: dict | None = None  # {id, text, choices, places}: status "asking", it waits for the player's answer
     asked: str | None = None  # a question the serf asked while on it: the order is done only in part
+    resumed_by_answer: bool = False  # it goes on after the player answered its question
     acked: str = ""  # what it said when it took the order: "now" (it starts at once) or "queued" (it waited)
 
     @property
@@ -156,6 +159,8 @@ class Actor(FastPaths):
         self.on_flag: Callable[[str, str, dict], Awaitable[str | None]] | None = None
         self.stopped_t = 0.0  # a player's last "stop"
         self.pings: dict[str, tuple[float, float, str | None, float]] = {}  # player -> their last map ping (x, y, surface, t)
+        self.boxes = True  # the mod can show questions in a box (0.6.0)
+        self._boxes_sent = None
         self.asked_ping: tuple[float, int] | None = None  # (when, order id): it asked for a ping for that order
         self.runner = Runner(game, self.log)
         self.orders: list[Order] = []
@@ -431,13 +436,92 @@ class Actor(FastPaths):
             return True
         return False
 
+    # ------------------------------------------------------------------ questions to the player
+    def _park(self, o: Order, q: dict) -> None:
+        """The order waits for the player's answer, however long that takes, and other orders go on meanwhile."""
+        self.next_question = getattr(self, "next_question", 0) + 1
+        o.question = {"id": f"{self.name}-{o.id}-{int(time.time())}-{self.next_question}", "text": str(q.get("text") or "")[:1500],
+                      "choices": [str(c)[:120] for c in q.get("choices") or []][:6],
+                      "places": [p for p in q.get("places") or [] if isinstance(p, dict)][:12]}
+        o.status = "asking"
+        self.log({"kind": "question", "order": o.id, **o.question})
+
+    def open_questions(self) -> list[dict]:
+        """What it waits for an answer to: its orders' questions and the project's, for the box on the screen."""
+        surface = getattr(self.g, "surface", None) or "nauvis"
+        out = [{**o.question, "player": o.speaker, "title": f"#{o.id} {brief(o.text, 90)}"}
+               for o in self.orders if o.status == "asking" and o.question]
+        pr = self.project
+        if pr and pr.active and getattr(pr, "question", None):
+            out.append({**pr.question, "player": pr.speaker, "title": f"project: {brief(pr.goal, 90)}"})
+        return [{**q, "places": [{"surface": surface, **p} for p in q["places"]]} for q in out]
+
+    async def _sync_boxes(self) -> None:
+        qs = self.open_questions()
+        key = json.dumps(qs, sort_keys=True)
+        if not self.boxes or key == self._boxes_sent:
+            return
+        try:
+            await self.g.call("questions", agent=self.name, questions=qs)
+            self._boxes_sent = key
+        except Exception as e:  # noqa: BLE001
+            if "unknown op" in str(e):  # a mod before 0.6.0: the question is in chat, and answered there
+                self.boxes = False
+            self.log({"kind": "error", "where": "questions", "error": repr(e)[:200]})
+
+    async def _ask_aloud(self, text: str) -> None:
+        self.last_said, self.last_said_t = text, time.time()
+        self._heard(self.name, text)
+        self.log({"kind": "say", "text": text, "question": True})
+        flat = " ".join(text.split())  # (the box has it whole)
+        await self.g.say(f"I need an answer from you: {brief(flat, 160)} (in the box on your screen, or here with "
+                         f"@{self.name} ...)" if self.boxes
+                         else f"{text[:440]} (answer with @{self.name} ...)")
+
+    async def answered(self, speaker: str, text: str, qid: str | None = None, order: Order | None = None,
+                       dropped: bool = False) -> bool:
+        """The player's answer, from the box or from chat: the job goes on with it (dropped: they closed the question)."""
+        pr = self.project
+        if order is None and pr and pr.active and getattr(pr, "question", None) and qid in (None, pr.question["id"]):
+            self.log({"kind": "answer", "project": True, "text": text, "dropped": dropped})
+            pr.answer(speaker, text, dropped)
+            return True
+        o = order or next((x for x in self.orders if x.question and x.question["id"] == qid), None)
+        if not o or o.status != "asking":
+            return False
+        q, o.question, o.asked = o.question, None, None
+        self.log({"kind": "answer", "order": o.id, "text": text, "dropped": dropped})
+        if dropped:
+            o.status, o.ended_t = "done", time.time()
+            return True
+        o.notes.append(f"(you asked: \"{q['text']}\") {speaker} answered: \"{text}\"")
+        o.points.extend((float(a), float(b)) for a, b in GPS.findall(text))
+        # a fresh go with the answer, at the session's own effort
+        o.status, o.misses, o.escalated, o.resumed_by_answer = "new", 0, False, True
+        self.wake.set()
+        return True
+
+    async def tell_long(self, speaker: str, title: str, text: str) -> None:
+        """Said in chat; what doesn't fit goes whole into a window (28 Dec 2026: "project done: ..." was cut off just
+        before what the base still lacked)."""
+        if len(text) <= 300:
+            return await self.say(text)
+        cut = text[:260].rsplit(". ", 1)[0] if ". " in text[:260] else text[:260].rsplit(" ", 1)[0]
+        try:
+            await self.g.call("note", player=speaker, title=f"{self.name}: {title}"[:80], text=text)
+            await self.say(cut.rstrip(".") + " ... (the rest is in the window)")
+        except Exception as e:  # noqa: BLE001  (the player left, or an older mod)
+            self.log({"kind": "error", "where": "note window", "error": repr(e)[:200]})
+            for i in range(0, min(len(text), 1350), 450):
+                await self.say(text[i:i + 450])
+
     async def say(self, text: str) -> None:
         self.last_said, self.last_said_t = text, time.time()
         self._heard(self.name, text)
         self.log({"kind": "say", "text": text})
         if "ping" in text.lower() and self.current:
             self.asked_ping = (time.time(), self.current.id)  # "ping where you want it": the next ping is for this order
-        if "?" in text and self.current and self.current.status in ("working", "thinking"):
+        if ("?" in text or re.search(r"\bping (?!me\b)", text, re.I)) and self.current and self.current.status in ("working", "thinking"):
             # a question while on an order: the order is done only in part, whatever its checks say (c1: "Want me to
             # divert adv circuits to the PU build?" ended a three-part order as "done", and the player saw nothing)
             self.current.asked = text
@@ -520,6 +604,9 @@ class Actor(FastPaths):
         try:  # steps the game's serf mod can't do yet (the app goes live before the mod: live testing)
             ver = str((await self.g.call("ping")).get("version") or "0")
             self.mod_version = tuple(int(x) for x in ver.split(".")[:3])
+            self.boxes = self.mod_version >= (0, 6, 0)
+            if not self.boxes:
+                self.mod_limits = "The landfill step doesn't work in this game yet (its serf mod is older)."
             if self.mod_version < (0, 3, 4):
                 self.mod_limits = (f"This game runs serf mod {ver}: the sweep step and the map_tags tool don't work "
                                    "in it yet (mine rocks by hand; ask players what places are for).")
@@ -537,10 +624,10 @@ class Actor(FastPaths):
         from .todo_bridge import TodoBridge
         self.todo = TodoBridge(self)  # does nothing unless the game has Todo List with its remote interface
         self._tasks.append(asyncio.create_task(self.todo.loop()))
-        if resumed:
+        if any(o.status == "new" for o in resumed):  # (one that waits for an answer goes on waiting)
             self.wake.set()
             await self.say("back after an update; picking up " + ", ".join(f"#{o.id} {brief(o.text, 40)}"
-                                                                         for o in resumed[:4]))
+                                                                         for o in resumed if o.status == "new")[:200])
         kept = self.resume_project()
         if kept:
             await self.say(f"back after an update; carrying on with the project: {brief(kept.goal, 120)}")
@@ -564,8 +651,8 @@ class Actor(FastPaths):
         keep = [{"id": o.id, "text": o.text, "speaker": o.speaker, "playbook": o.playbook,
                  "points": [list(p) for p in o.points], "notes": o.notes, "t": o.t, "status": o.status,
                  "history": [h[:600] for h in o.history[-2:]], "todo_id": o.todo_id, "todo_rank": o.todo_rank,
-                 "speaker_at": list(o.speaker_at) if o.speaker_at else None}
-                for o in self.orders if o.status in ("new", "working", "thinking") and not o.project]
+                 "speaker_at": list(o.speaker_at) if o.speaker_at else None, "question": o.question}
+                for o in self.orders if o.status in ("new", "working", "thinking", "asking") and not o.project]
         d = {"next_id": self.next_id, "saved": time.time(), "tick": getattr(self.g, "tick", 0), "orders": keep}
         key = json.dumps({**d, "saved": 0, "tick": 0}, sort_keys=True, default=str)
         if key == self._orders_saved:
@@ -586,10 +673,12 @@ class Actor(FastPaths):
         except (OSError, ValueError) as e:
             self.log({"kind": "error", "where": "load_orders", "error": repr(e)})
             return []
-        if not self.world_age(d, max_age):
-            return []
+        # (a question waits for its answer however long that takes)
+        fresh = self.world_age(d, max_age)
         out = []
         for x in d.get("orders") or []:
+            if not fresh and not (x.get("question") and x.get("status") == "asking" and self.world_age(d, 1e9)):
+                continue
             try:
                 o = Order(int(x["id"]), str(x["text"]), str(x["speaker"]), str(x.get("playbook") or "plan"),
                           [tuple(p) for p in x.get("points") or []], t=float(x.get("t") or time.time()))
@@ -605,6 +694,8 @@ class Actor(FastPaths):
             if x.get("history"):  # what the last tries found (live test: a resumed order retried what had just failed)
                 o.history = list(x["history"])
                 o.notes.append("(before the restart: " + str(x["history"][-1])[:500] + ")")
+            if x.get("status") == "asking" and x.get("question"):
+                o.status, o.question = "asking", dict(x["question"])
             out.append(o)
         self.orders.extend(out)
         self.next_id = max(self.next_id, int(d.get("next_id") or 1), *(o.id + 1 for o in out))
@@ -667,6 +758,11 @@ class Actor(FastPaths):
                 except Exception as e:  # noqa: BLE001
                     self.log({"kind": "error", "where": "learn", "error": repr(e)})
                 continue
+            if ev.get("type") == "answer":  # from the question box
+                if not await self.answered(str(ev.get("player") or ""), str(ev.get("text") or ""), str(ev.get("id")),
+                                           dropped=bool(ev.get("dropped"))):
+                    self.log({"kind": "answer_lost", "id": ev.get("id"), "text": ev.get("text")})
+                continue
             if ev.get("type") == "ask":  # typed in the chat window
                 try:
                     await self._asked_in_window(ev)
@@ -678,7 +774,7 @@ class Actor(FastPaths):
             if ev.get("type") == "left":
                 self.g.away = True
                 for o in self.orders:
-                    if o.status in ("new", "working", "thinking"):
+                    if o.status in ("new", "working", "thinking", "asking"):
                         o.status = "cancelled"
                 if self.project and self.project.active:
                     self.project.stop("the serf left the game")
@@ -764,8 +860,19 @@ class Actor(FastPaths):
             act = "change_running" if doing and target is doing else "new_job"
         if act in ("change_running", "note_running") and not doing:
             act = "reopen" if target and target.status in ended else ("new_job" if act == "change_running" else "answer")
+        if act == "reopen" and target and target.status == "asking":
+            await self.answered(speaker, msg, order=target)
+            if d.reply:
+                await self.say(d.reply)
+            return
         if act == "reopen" and not (target and target.status in ended):
             act = "new_job"
+        pr = self.project
+        if act == "answer" and d.to_project and pr and pr.active and getattr(pr, "question", None):
+            await self.answered(speaker, msg)
+            if d.reply:
+                await self.say(d.reply)
+            return
         if act == "new_job":
             await self._chat_order(c, speaker, msg, d, doing)
         elif act == "add_to_queued":
@@ -776,6 +883,7 @@ class Actor(FastPaths):
             await self.say(d.reply or f"got it, adding that to #{target.id} ({target.text[:40].rstrip()}...)")
         elif act in ("change_running", "note_running"):
             doing.notes.append(f"{speaker}: {msg}")
+            doing.asked = None  # (if it had asked something, this is what they had to say)
             if self.thinker and doing.status == "thinking":
                 self.thinker.ask(Request("report", f"The player added: \"{msg}\"", doing.id))
             elif doing.status == "working" and act == "change_running":
@@ -800,7 +908,7 @@ class Actor(FastPaths):
                 doing.status = "cancelled"
             # and what's queued (live test: "STOP QUEUEING" stopped the walk, and the same job queued three times ran next)
             self.stopped_t = time.time()
-            dropped = [x for x in self.orders if x.status == "new"]
+            dropped = [x for x in self.orders if x.status in ("new", "asking")]
             for x in dropped:
                 x.status = "cancelled"
             if dropped:
@@ -905,6 +1013,12 @@ class Actor(FastPaths):
             sit["running"] = r
         sit["queued"] = [{"id": x.id, "text": x.text[:200], "by": x.speaker, "secs_ago": round(now - x.t)}
                          for x in self.orders if x.status == "new"][:8]
+        waits = [{"id": x.id, "job": x.text[:120], "question": x.question["text"][:400], "choices": x.question["choices"]}
+                 for x in self.orders if x.status == "asking" and x.question]
+        if waits:
+            sit["waiting_for_answer"] = waits
+        if self.project and self.project.active and getattr(self.project, "question", None):
+            sit["project_question"] = self.project.question["text"][:400]
         sit["recent_ended"] = [{"id": x.id, "text": x.text[:200], "status": x.status, "why": x.fail_reason[:200],
                                 "mins_ago": round((now - (x.ended_t or x.t)) / 60, 1)}
                                for x in reversed([x for x in self.orders if x.status in ("done", "failed",
@@ -986,7 +1100,12 @@ class Actor(FastPaths):
         now = time.time()
         self.pings[speaker] = (x, y, sm.group(1) if sm else None, now)
         self.log({"kind": "ping", "speaker": speaker, "at": [x, y], "surface": sm.group(1) if sm else None})
-        o = None
+        o = next((q for q in self.orders if q.speaker == speaker and q.status == "asking"), None)
+        if o:  # with the box, the mod put the ping into the answer; without it, the ping is the answer
+            if not self.boxes:
+                await self.answered(speaker, msg, order=o)
+                await self.say(f"got it, [gps={x:g},{y:g}]")
+            return
         if self.asked_ping and now - self.asked_ping[0] < 300:
             o = next((q for q in self.orders if q.id == self.asked_ping[1] and q.speaker == speaker), None)
         if o is None:
@@ -1149,10 +1268,24 @@ class Actor(FastPaths):
                         await self.g.cancel("a new order comes before following")
                 except Exception as e:  # noqa: BLE001
                     self.log({"kind": "error", "where": "follow cancel", "error": repr(e)})
+            o.parked = False
             pre = await self._mine_near(o)  # what the character had already built there
             self.runner.abort = lambda o=o: o.status == "cancelled"
             try:
                 ok = await self._do_order(o)
+                if (ok and o.asked and not o.parked and o.plans and not o.project and o.status != "cancelled"
+                        and o.speaker not in (self.name, "project", "planner")):
+                    # it asked in chat and ended there: the question stands until it's answered, not "done"
+                    # (28 Dec 2026: "ping the 3 farms", then closed as done after two minutes)
+                    self._park(o, {"text": o.asked})
+                    o.parked = True
+                if o.parked:
+                    self.log({"kind": "order_waits", "order": o.id, "secs": round(time.time() - t0, 1)})
+                    self.runner.abort = None
+                    await self.g.status(text="")
+                    if self.current is o:
+                        self.current = None
+                    continue
                 if o.status != "cancelled":
                     o.status = "done" if ok else "failed"
             except asyncio.CancelledError:
@@ -1188,6 +1321,12 @@ class Actor(FastPaths):
         self.log({"kind": "order", "order": o.id, "text": o.text, "playbook": o.playbook, "points": o.points})
         if o.next_plan and o.speaker == "planner":  # the planner's follow-up: run its plan
             return await self._planned(o, f"Your follow-up: {o.text}")
+        if o.resumed_by_answer:
+            o.resumed_by_answer = False
+            return await self._planned(o, f"Order {o.id} from {o.speaker}, which waited for their answer to your question: "
+                                          f"\"{o.text}\"\n{o.notes[-1]}\nWhat you did for it before still stands. Go on with it."
+                                       + (" What happened before: " + " | ".join(h[:400] for h in o.history[-2:])
+                                          if o.history else ""))
         if o.reopened == 1 and o.quick and o.quick_plan and o.quick_plan.get("expect") \
                 and not self._says_what_is_wrong(o.notes[-1] if o.notes else ""):
             # "not done yet" after a fast path: first look again. If its checks still pass, it's running (maybe
@@ -1973,6 +2112,14 @@ class Actor(FastPaths):
                         (f" The {len(dropped)} later part(s) you had queued were dropped, not run: "
                          + "; ".join(dropped) + ". Include whatever of them is still needed." if dropped else ""))
                 continue
+            if plan and plan.get("ask"):
+                if o.project:  # its project's manager answers, or asks the player itself
+                    o.asked = str(plan["ask"].get("text") or "")
+                    return True
+                self._park(o, plan["ask"])
+                o.parked = True
+                await self._ask_aloud(o.question["text"])
+                return True
             if parts_expect:
                 plan = {**plan, "expect": list(plan.get("expect") or []) + parts_expect}
             if plan and plan.get("_parts_only"):
@@ -2080,6 +2227,11 @@ class Actor(FastPaths):
                                                                                    if y.status == "new"]))][:15],
                    "recent": [{"id": o.id, "text": o.text[:100], "status": o.status}
                               for o in reversed(self.orders) if o.status in ("done", "failed", "cancelled")][:6]}
+        asks = [{"id": o.id, "text": o.question["text"][:200]} for o in self.orders if o.status == "asking" and o.question]
+        if self.project and self.project.active and getattr(self.project, "question", None):
+            asks.append({"id": "project", "text": self.project.question["text"][:200]})
+        if asks:
+            b["asks"] = asks
         if cur:
             b["now"] = {"id": cur.id, "text": brief(cur.text, 150), "status": cur.status, "secs": int(time.time() - cur.t)}
             if cur.asked:  # it asked the player something on this order
@@ -2108,6 +2260,7 @@ class Actor(FastPaths):
             self.save_orders()
             if self.g.empty:
                 continue
+            await self._sync_boxes()
             st = self._panel_state()
             if st != last_state:
                 try:
@@ -2189,7 +2342,13 @@ class Actor(FastPaths):
                 self._step_state(o, i, "run")
                 t_step = time.time()
                 no = self._research_refused(o, st)
-                r = {"ok": False, "msg": no} if no else await self.runner.run(st)
+                if no:
+                    r = {"ok": False, "msg": no}
+                elif st.get("do") == "say":  # (through say(): a question asked by a plan counts as one)
+                    await self.say(str(st.get("text") or ""))
+                    r = {"ok": True, "msg": "said"}
+                else:
+                    r = await self.runner.run(st)
                 secs = time.time() - t_step
                 self.log({"kind": "step", "order": o.id, "i": i, "step": st, "ok": r.get("ok"), "msg": r.get("msg")})
                 self._step_state(o, i, "ok" if r.get("ok") else "fail")
@@ -2276,7 +2435,7 @@ class Actor(FastPaths):
         those from the goal's words: it said "not met" all 15 times in live play, and each one cost a replan.)"""
         exp = [e for e in (plan.get("expect") or []) if isinstance(e, dict)]
         if not exp and all(st.get("do") in ("say", "wait", "research", "follow", "hop", "move", "upgrade", "clear", "purge",
-                                            "sweep", "tag")
+                                            "sweep", "tag", "landfill")
                            for st in plan.get("steps") or []):
             # an acknowledgement or a research queue, or a step that reports exactly what it did (a move: live test,
             # "hop to vulcanus, walk to the player" got a second plan only to say it was there)

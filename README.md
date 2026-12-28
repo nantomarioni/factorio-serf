@@ -77,6 +77,12 @@ type in it, follow up, start a new chat for another topic and go back to older o
 is kept in the save, each player has their own, and the places in an answer are buttons that open the map there.
 `@serf ask` goes on in the last chat, or starts one after 20 quiet minutes. It only looks: orders go in the game's chat.
 
+When the serf can't go on without you, its **question stays on the screen** until you answer (mod 0.6.0): buttons for
+the likely answers, places to look at on the map, and a field for your own words. **Pick on map** lets you click places,
+whose coordinates go into the text (also in the chat window). The order waits as long as you like, through restarts too,
+while others go on. "Later" puts the box away (the panel's Answer button or `/serf answer` brings it back), "Never mind"
+closes the question. Answering in chat (`@serf the left one`) works too.
+
 With a Todo List that has the serf's interface (the Todo-List mod plus the patch in `bench/live_mods/`, not yet in the
 released mod), tasks assigned to the serf become its orders, and `@serf put the oil outpost on the todo list` adds one
 (for the serf, for you, or for nobody, as you say).

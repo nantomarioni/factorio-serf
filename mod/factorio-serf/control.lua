@@ -9,6 +9,8 @@ local observe = require("scripts.observe")
 local scan = require("scripts.scan")
 local panel = require("scripts.panel")
 local chat = require("scripts.chat")
+local ask = require("scripts.ask")
+local pick = require("scripts.pick")
 local triggers = require("scripts.triggers")
 local marks = require("scripts.marks")
 local late = require("scripts.late")
@@ -133,6 +135,7 @@ script.on_event(defines.events.on_console_chat, function(e)
     if verb == "leave" then serf_leave(p, a) elseif verb == "join" then serf_join(p, a) else serf_rejoin(p, a.name) end
     return  -- a command, not an order for it
   end
+  ask.on_ping(p, e.message or "")
   link.push("chat", { tick = game.tick, player = p.name, message = e.message, position = util.xy(p.position) })
 end)
 
@@ -177,6 +180,7 @@ API.note = function(req, ctx)
 end
 
 -- The chat window (scripts/chat.lua). Over UDP: only the app's own player.
+API.questions = ask.api_questions  -- the serf's open questions to players (scripts/ask.lua)
 API.chat_ask, API.chat_get, API.chat_status, API.chat_reply = chat.api_ask, chat.api_get, chat.api_status, chat.api_reply
 
 API.spawn = function(req)
@@ -953,7 +957,7 @@ end
 
 -- Dev helper: run Lua in mod context (RCON only). Returns whatever the chunk returns.
 API.eval = function(req)
-  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel }, { __index = _G }))
+  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick }, { __index = _G }))
   if not fn then error(err) end
   return { result = fn() }
 end
@@ -1163,9 +1167,14 @@ script.on_event("factorio-serf-teach", function(e) teach(game.get_player(e.playe
 script.on_event("factorio-serf-tasks", function(e) panel.toggle_tasks(game.get_player(e.player_index)) end)
 script.on_event(defines.events.on_gui_click, function(e)
   chat.on_click(e)
+  ask.on_click(e)
   panel.on_click(e)  -- (checks the element is still there: a click may have closed its window)
 end)
-script.on_event(defines.events.on_gui_confirmed, chat.on_confirmed)
+script.on_event(defines.events.on_gui_confirmed, function(e)
+  chat.on_confirmed(e)
+  ask.on_confirmed(e)
+end)
+script.on_event(defines.events.on_player_selected_area, pick.on_selected)
 
 commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf remove [name], /serf learn [name], /serf list", function(cmd)
   local p = cmd.player_index and game.get_player(cmd.player_index)
@@ -1236,6 +1245,8 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
     end
   elseif sub == "chat" then
     chat.toggle(p)
+  elseif sub == "answer" then
+    ask.show(p)
   elseif sub == "tasks" then
     panel.toggle_tasks(p)
   elseif sub == "list" then
@@ -1254,6 +1265,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
       .. "  /serf remove [name]: send yours away (you get its items).  /serf list: who's here.\n"
       .. "  /serf tasks (or Ctrl+Shift+J): what your serf is doing, its plan's steps and its queue.\n"
       .. "  /serf chat (or Ctrl+Shift+K): ask about your game, in a window.\n"
+      .. "  /serf answer: the question your serf is waiting on, back on the screen.\n"
       .. "  Talk to it in chat: @serf build more iron smelting")
   end
 end)

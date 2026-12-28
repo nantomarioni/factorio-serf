@@ -5,6 +5,7 @@
 -- Asking never gives the serf an order.
 local link = require("scripts.link")
 local panel = require("scripts.panel")
+local pick = require("scripts.pick")
 local util = require("scripts.util")
 
 local chat = {}
@@ -196,7 +197,9 @@ local function open(p)
   local input = main.add { type = "flow", name = "input", direction = "horizontal" }
   local field = input.add { type = "textfield", name = "field", text = b.draft or "", tags = act("field"),
     tooltip = "Enter sends it" }
-  field.style.width = 430
+  field.style.width = 330
+  input.add { type = "button", caption = "Pick on map", tags = act("pick"),
+    tooltip = "Click places in the world or on the map: each one goes into your message. Q when you're done" }.style.width = 95
   input.add { type = "button", name = "send", caption = "Send", tags = act("send") }.style.width = 80
   if b.location then f.location = b.location else f.auto_center = true end
   field.focus()
@@ -238,15 +241,11 @@ local function send(p)
   field.focus()
 end
 
--- To the place in the map view, with a ring around it only this player sees for a while.
-local function show_place(p, t)
-  local s = t.surface and game.surfaces[t.surface]
-  if not s then return p.print("[serf] That place doesn't exist any more.") end
-  local at = { x = t.x, y = t.y }
-  p.set_controller { type = defines.controllers.remote, position = at, surface = s }
-  rendering.draw_circle { color = { 1, 0.7, 0.2 }, radius = 3, width = 4, target = at, surface = s, players = { p },
-    time_to_live = 60 * 15 }
-end
+pick.target("chat", function(p, tag)
+  local f, b = window(p), book_of(p)
+  local text = ((f and f.body.main.input.field.text or b.draft or "") .. " " .. tag):gsub("^ ", "")
+  if f then f.body.main.input.field.text = text else b.draft = text end
+end)
 
 -- A GUI mistake shows as one line of chat (panel.gui_error) instead of stopping the game for everyone.
 local function safely(p, fn, ...)
@@ -273,7 +272,9 @@ function chat.on_click(e)
     elseif t.serf_chat == "send" then
       send(p)
     elseif t.serf_chat == "map" then
-      show_place(p, t)
+      util.show_place(p, t)
+    elseif t.serf_chat == "pick" then
+      pick.start(p, "chat")
     elseif t.serf_chat == "new" or (t.serf_chat == "open" and find(b, t.id)) then
       b.current = t.id  -- (none for a new chat)
       show(p)

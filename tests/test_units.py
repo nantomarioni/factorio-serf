@@ -2394,6 +2394,175 @@ def test_modes():
 
 
 
+def test_questions():
+    import asyncio
+    import tempfile
+    from types import SimpleNamespace
+    from jev import project
+    from jev.actor import Actor, Order
+    from jev.chat_reader import ChatDecision
+    d = Path(tempfile.mkdtemp())
+    boxes = []
+
+    class G:
+        name, away, empty, tick, surface = "serf", False, False, 5_000_000, "gleba"
+
+        def __init__(self):
+            self.lines, self.events = [], asyncio.Queue()
+
+        def played(self):
+            return 0.0
+
+        async def say(self, t):
+            self.lines.append(t)
+
+        async def me(self):
+            return {"position": [0, 0], "inventory": {}}
+
+        async def call(self, op, **k):
+            if op == "questions":
+                boxes.append(k["questions"])
+            return {}
+
+        async def cancel(self, *a):
+            pass
+
+        async def status(self, **k):
+            pass
+
+    def actor():
+        a = Actor(G(), None, d, "serf", think=False)
+        a.orders_path = d / "orders.json"
+        a.runner.tidy = a._mine_near = lambda *x, **k: asyncio.sleep(0)
+        a.asked_for = []
+        return a
+
+    def plans(a, *ps):
+        ps = list(ps)
+
+        async def ask(o, text, timeout=600, effort=None):
+            a.asked_for.append(text)
+            return ps.pop(0) if ps else {"goal": "", "steps": [], "more": False, "done_text": "all done"}
+        a._ask_plan = ask
+
+        async def nothing(*x, **k):
+            return ""
+        a._others_words = a._tags_near = nothing
+
+    async def until(f):
+        for _ in range(200):
+            if f():
+                return True
+            await asyncio.sleep(0.01)
+        return False
+
+    async def go():
+        a = actor()
+        plans(a, {"goal": "", "steps": [], "more": False, "ask": {"text": "Which farms are yours?", "choices": ["the three"],
+                                                                 "places": [{"x": 169.5, "y": 84.5, "label": "farm"}]}})
+        loop = asyncio.create_task(a._work_loop())
+        o = Order(a.next_id, "clean up the farms", "nico", "plan", [])
+        a.next_id += 1
+        a.orders.append(o)
+        a.wake.set()
+        await until(lambda: o.status == "asking")
+        await a._sync_boxes()
+        await a._sync_boxes()
+        check("question: the order waits, the box gets question, choices and places, once", o.status == "asking"
+              and len(boxes) == 1 and boxes[0][0]["text"] == "Which farms are yours?" and boxes[0][0]["player"] == "nico"
+              and boxes[0][0]["places"] == [{"surface": "gleba", "x": 169.5, "y": 84.5, "label": "farm"}]
+              and any("Which farms" in x for x in a.g.lines), (o.status, boxes, a.g.lines))
+        q = Order(a.next_id, "bring plates", "nico", "plan", [])
+        a.next_id += 1
+        a.orders.append(q)
+        a.wake.set()
+        await until(lambda: q.status == "done")
+        check("question: other orders run while one waits", (q.status, o.status) == ("done", "asking"), (q.status, o.status))
+        a.save_orders()
+        b = actor()
+        back = b.load_orders()
+        g3 = actor()
+        g3.g.tick += 60 * 3600 * 50
+        late = g3.load_orders()
+        check("question: it survives a restart, however late", [x.status for x in back] == ["asking"]
+              and back[0].question == o.question and [x.status for x in late] == ["asking"], (back, late))
+        lost = await a.answered("nico", "x", "no-such-id")
+        ok = await a.answered("nico", "the three, [gps=188,105,gleba]", o.question["id"])
+        await until(lambda: o.status == "done")
+        await a._sync_boxes()
+        check("question: the answer and its place go back to the planner with the question", ok and not lost
+              and o.status == "done" and "Which farms are yours?" in a.asked_for[-1] and "the three" in a.asked_for[-1]
+              and o.points == [(188.0, 105.0)] and boxes[-1] == [], (o.status, a.asked_for[-1:], o.points, boxes[-1]))
+        plans(a, {"goal": "", "steps": [{"do": "say", "text": "which towers? ping one"}], "more": False,
+                  "done_text": "no ping yet, holding off"})
+        r = Order(a.next_id, "remove the extra towers", "nico", "plan", [])
+        a.next_id += 1
+        a.orders.append(r)
+        a.wake.set()
+        await until(lambda: r.status in ("done", "asking"))
+        check("question: one only said in chat keeps the order open too", r.status == "asking", (r.status, r.asked))
+
+        async def read(*x, **k):
+            return ChatDecision(True, "reopen", order=r.id)
+        a._read_chat = read
+        plans(a)
+        await a._on_chat({"player": "nico", "message": "@serf the left one"})
+        await until(lambda: r.status == "done")
+        check("question: answered in chat", r.status == "done" and "the left one" in a.asked_for[-1], (r.status, a.asked_for))
+        a._park(r, {"text": "and now?"})
+        await a.answered("nico", "", r.question["id"], dropped=True)
+        check("question: closed without an answer, the order ends", r.status == "done" and not r.question)
+        loop.cancel()
+
+        turns = []
+
+        async def decide(self, report, when):
+            turns.append(report)
+            return ({"ask": {"text": "build more plastic?", "choices": [], "places": []}} if len(turns) == 1 else
+                    {"finish": True, "done": True, "summary": "It is built. " + "What the base still lacks is long. " * 15})
+
+        async def nothing(self):
+            return None
+        P = project.Project
+        real = P._decide, P._probe, P._audit
+        P._decide, P._probe, P._audit = decide, nothing, nothing
+        try:
+            a.project = p = P(a, "purple science", "nico", d / "q", keep=d / "project.json")
+            t = asyncio.create_task(p.run())
+            await until(lambda: p.question)
+            p.hear("nico", "nice weather")
+            await asyncio.sleep(0.05)
+            held, kept = len(turns), json.loads((d / "project.json").read_text())["question"]["text"]
+            shown = [x["title"] for x in a.open_questions()]
+            await a.answered("nico", "yes", p.question["id"])
+            await asyncio.wait_for(t, 5)
+        finally:
+            P._decide, P._probe, P._audit = real
+        check("question: a project waits for its answer, small talk doesn't end that", held == 1 and kept == "build more plastic?"
+              and shown == ['project: "purple science"'] and "yes (answering your question" in turns[1], (held, kept, shown, turns[1:]))
+        check("project: a long summary goes whole into a window", any("the rest is in the window" in x for x in a.g.lines[-2:]),
+              a.g.lines[-2:])
+    asyncio.run(go())
+
+
+def test_ghosts_that_cannot_be_built():
+    import asyncio
+    from jev.steps import Runner
+
+    class G:
+        name = "serf"
+
+        async def scan(self, **k):
+            return {"ents": [{"n": "agricultural-tower", "ghost": True, "x": 169.5, "y": 84.5}]}
+
+        async def run(self, a, timeout=0):
+            return {"ok": True, "built": 0} if a["op"] == "build_ghosts" else {
+                "ok": False, "msg": "cannot place agricultural-tower: 4 of the 9 tiles under it are ground it can't stand on"}
+    r = asyncio.run(Runner(G())._do_build_ghosts({"x": 169.5, "y": 84.5, "radius": 4}))
+    check("build_ghosts: nothing built is a failure that says why", not r["ok"] and "tiles under it" in r["msg"], r)
+
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -37,7 +37,7 @@ local function new_element(spec, parent, root)
     error("progressbar value out of range: " .. spec.value, 3)
   end
   local e = { type = spec.type, name = spec.name, caption = spec.caption, value = spec.value, tooltip = spec.tooltip,
-    text = spec.text,
+    text = spec.text, tags = spec.tags or {},
     valid = true, children = {}, parent = parent, root = root, _named = {} }
   e.style = new_style(spec.type)
   return setmetatable(e, Element)
@@ -109,7 +109,7 @@ package.preload["scripts.jobs"] = function()
   return { describe = function(job) if not job then return nil end return { op = job.op, walking_to = job.to } end }
 end
 package.preload["scripts.link"] = function()
-  return { online = function() return true end, client_of = function() return "rcon" end }
+  return { online = function() return true end, push = function(_, ev) SENT = ev end, client_of = function() return "rcon" end }
 end
 
 local panel = require("scripts.panel")
@@ -228,6 +228,24 @@ run("note: a wiki answer opens in a window with a close button, and a new one re
   assert(close, "no close button")
   panel.on_click({ element = close, player_index = player.index })
   assert(not player.gui.screen.factorio_serf_note, "close didn't close it")
+end)
+
+run("question box: opens, keeps what's typed, answers, and goes", function()
+  package.preload["scripts.util"] = function() return { find_player = function() return player end } end
+  package.preload["scripts.pick"] = function() return { target = function() end } end
+  player.play_sound = function() end
+  local ask = require("scripts.ask")
+  local q = { id = "q1", player = "otterplex", title = "#4 farms", text = "Which one?", choices = { "left", "right" },
+    places = { { x = 1, y = 2 } } }
+  ask.api_questions({ agent = "serf", questions = { q } }, {})
+  local f = player.gui.screen.factorio_serf_ask
+  assert(f, "no box")
+  f.input.field.text = "half a though"
+  ask.api_questions({ agent = "serf", questions = { q } }, {})
+  assert(player.gui.screen.factorio_serf_ask == f and f.input.field.text == "half a though", "drawn again while typing")
+  ask.on_confirmed({ element = f.input.field, player_index = 1 })
+  assert(SENT and SENT.type == "answer" and SENT.id == "q1" and SENT.text == "half a though", "no answer sent")
+  assert(not player.gui.screen.factorio_serf_ask, "the box stayed")
 end)
 
 print(FAILS == 0 and "\nALL OK" or ("\n" .. FAILS .. " FAILED"))

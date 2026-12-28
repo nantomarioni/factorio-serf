@@ -137,6 +137,53 @@ function util.drill_radius(proto)
   return math.max(b.right_bottom.x - b.left_top.x, b.right_bottom.y - b.left_top.y) / 2
 end
 
+-- To a place in the map view, with a ring around it only this player sees for a while.
+function util.show_place(p, t)
+  local s = t.surface and game.surfaces[t.surface]
+  if not s then return p.print("[serf] That place doesn't exist any more.") end
+  local at = { x = t.x, y = t.y }
+  p.set_controller { type = defines.controllers.remote, position = at, surface = s }
+  rendering.draw_circle { color = { 1, 0.7, 0.2 }, radius = 3, width = 4, target = at, surface = s, players = { p },
+    time_to_live = 60 * 15 }
+end
+
+-- The tiles under a building at p it can't stand on (water, mostly): { {x, y, name}, ... } and how many tiles it
+-- covers. can_place_entity only says no, and what got named was whatever else lay there: an agricultural tower whose
+-- corner was in Gleba's shallows was "blocked by" its own ghost, so the serf tried spot after spot (27 Dec 2026).
+function util.bad_ground(surface, name, p, dir)
+  local proto = prototypes.entity[name]
+  if not proto or proto.type == "offshore-pump" or proto.type:find("rail") then return {}, 0 end
+  local b = proto.collision_box
+  local x1, y1, x2, y2 = b.left_top.x, b.left_top.y, b.right_bottom.x, b.right_bottom.y
+  if dir == defines.direction.east or dir == defines.direction.west then x1, y1, x2, y2 = y1, x1, y2, x2 end
+  local bad, n = {}, 0
+  for x = math.floor(p.x + x1 + 0.01), math.floor(p.x + x2 - 0.01) do
+    for y = math.floor(p.y + y1 + 0.01), math.floor(p.y + y2 - 0.01) do
+      n = n + 1
+      local t = surface.get_tile(x, y)
+      for layer in pairs(proto.collision_mask.layers) do
+        if t.valid and t.collides_with(layer) then
+          bad[#bad + 1] = { x = x, y = y, name = t.name }
+          break
+        end
+      end
+    end
+  end
+  return bad, n
+end
+
+-- The same in words, nil when the ground is fine.
+function util.bad_ground_words(surface, name, p, dir)
+  local bad, n = util.bad_ground(surface, name, p, dir)
+  if #bad == 0 then return nil end
+  local kinds, seen = {}, {}
+  for _, t in ipairs(bad) do
+    if not seen[t.name] then seen[t.name] = true kinds[#kinds + 1] = t.name end
+  end
+  return #bad .. " of the " .. n .. " tiles under it are ground it can't stand on (" .. table.concat(kinds, ", ")
+    .. "; water, also shallow, needs landfill first)"
+end
+
 -- Whether a mining drill at p would have something it can mine in its area. A player can't place one where it
 -- wouldn't (live test, 25 Oct: the serf's ghosts put drills off the calcite patch). True for anything else.
 function util.drill_has_ore(surface, proto, p)

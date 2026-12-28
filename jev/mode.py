@@ -25,7 +25,7 @@ you'd suggest. Then carry on with the rest of the goal. Do that job only if {spe
 covers that one job.
 - When all of the goal's own work is built and works on the inputs it gets, finish with done=true, and list in the \
 summary what the base must supply for the full rate. Don't look for more to do.
-- When you can't go on without an answer, wait; you get your turn as soon as a player says something.
+- When you can't go on without an answer, use ask_player.
 - In every order, name what to build or change and say to touch nothing else.
 """
 

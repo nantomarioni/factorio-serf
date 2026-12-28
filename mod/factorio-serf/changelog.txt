@@ -1,4 +1,13 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.6.0
+Date: 2026-12-28
+  Features:
+    - When the serf needs an answer, a box with its question stays on the screen until you give one: buttons for the choices, places you can show on the map, and a field for your own words. "Later" puts it away; the Answer button on the panel or /serf answer brings it back.
+    - "Pick on map" in that box and in the chat window: click places in the world or on the map, and their coordinates go into the text.
+    - The serf can put landfill, soil and other floor tiles down.
+  Bugfixes:
+    - A building that can't go somewhere because of water under it now says so, instead of "blocked by" its own ghost.
+---------------------------------------------------------------------------------------------------
 Version: 0.5.0
 Date: 2026-12-26
   Features:

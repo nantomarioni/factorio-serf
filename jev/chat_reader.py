@@ -45,12 +45,13 @@ running plan stops and is redone with it. Set order to the running job's id.
   note_running: about the running job without changing it: a hint, encouragement, a go-ahead or "your call" \
 answering what {name} asked. Set order to the running job's id.
   reopen: says a job in `recent_ended` isn't done, is still wrong, or should be finished after all (also after a \
-stop). Set order.
+stop). Set order. Also the answer to a question in `waiting_for_answer`: set order to that id; never a new_job.
   stop: stop, cancel, drop it, stop following. Everything running and queued stops.
   answer: a question or small talk you can answer from the situation (what it's doing, its queue, why a job failed, \
 where it is, what it carries, how it's doing): the answer goes in reply. running.plan has the plan it is on, step by \
 step (done, run, todo): what it builds, fetches or requests from the logistic network comes from there, so answer \
 those questions from it, never from the order's words alone.
+  (a line that answers `project_question`: action answer, to_project true, reply a few words: it's passed on.)
   ask_planner: a question that needs a look at the base or the map first (where something is, how much is made, \
 what's missing, what it would take, why something of theirs behaves as it does, what to do or research next, how to \
 improve or set up something in this base): it is looked into and answered to that player; reply empty.
@@ -84,6 +85,7 @@ SCHEMA = {
         "todo_title": {"type": "string"},
         "todo_assign": {"type": "string", "enum": ["", "me", "speaker"]},
         "why": {"type": "string"},
+        "to_project": {"type": "boolean"},
     },
     "required": ["for_me", "action", "order", "playbook", "multi", "reply", "todo_title", "todo_assign", "why"],
     "additionalProperties": False,
@@ -104,6 +106,7 @@ class ChatDecision:
     reply: str = ""
     why: str = ""
     reader: str = "opus"  # "opus", or "rules" when Opus couldn't be asked
+    to_project: bool = False  # it answers the project's question
     todo_title: str = ""  # a "todo" line's task title
     todo_assign: str = ""  # "me" (the serf), "speaker", or "" (nobody)
 
@@ -123,7 +126,7 @@ class ChatDecision:
         assign = str(d.get("todo_assign") or "")
         return cls(bool(d.get("for_me")), action, order, pb if pb in PLAYBOOKS else "plan", bool(d.get("multi")),
                    str(d.get("reply") or "").strip()[:300], str(d.get("why") or "")[:200],
-                   todo_title=str(d.get("todo_title") or "").strip()[:120],
+                   to_project=bool(d.get("to_project")), todo_title=str(d.get("todo_title") or "").strip()[:120],
                    todo_assign=assign if assign in ("me", "speaker") else "")
 
 

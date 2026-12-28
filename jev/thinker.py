@@ -52,6 +52,7 @@ Step ops (each step is an object {{"do": op, ...}}):
   refuel x y [fuel]                         put fuel into a burner (fetches coal)
   wait_research tech [minutes]              wait (default 15 min, max 30) until a tech is researched, queueing it if needed; steps after it can use what it unlocks (e.g. feed the labs, wait_research electric-mining-drill, then place the drills). It only waits: the labs need packs
   power x y [from=[x,y]] [item]             run poles from the nearest powered pole (or from) to x,y
+  landfill x y under=<building> [direction]   fill the water under a building so it can stand there (shallow water too: Gleba's wetlands). Or tiles=[[x,y],...]; item=<other floor item> lays soil, concrete... instead (soil only goes on the ground it's made for)
   fetch item count | craft recipe count | mine name count | mine_at x y [name] (pick up one entity; with name, only that kind, never a neighbour when x,y is a tile off)
   research tech [first=true: to the front of the queue, with its unresearched prerequisites] [remove=true: take it out of the queue] (or tech="cheapest") | move x y | follow player [seconds] | wait seconds | say text
   hop planet                                go to another planet's spawn (nauvis, vulcanus, ...: only planets someone has been to). It stores everything carried in chests here first (armor, guns and ammo go along) and arrives empty-handed. Coordinates after it are that planet's. The only way to another planet: never plan a walk to one
@@ -68,7 +69,7 @@ Plans must be complete: every step needed to reach the goal, in order. An order 
 
 submit_plan fields: goal (what done looks like, one line), steps, expect (machine-checkable conditions: {{"check":"working","recipe":R,"count":N,"near":[x,y],"radius":r}}, {{"check":"has_item","x":..,"y":..,"item":I,"count":N}} (a chest or machine holds it), {{"check":"powered","near":[x,y],"radius":r}}, {{"check":"belt_carries","x":..,"y":..,"item":I}}, {{"check":"fluid_reaches","x":..,"y":..,"fluid":F}} (the machine there gets F at an inlet; added by itself for every connect with to_fluid), {{"check":"rate","item":I,"per_min":N,"near":[x,y],"radius":r}} (the machines making I there make at least 85% of N a minute, measured over a minute: use it when the order names a rate)), say (short chat line to the player now, optional), done_text (chat line when verified).
 Chat lines are short and plain, like a player in game chat.
-What players can hand you besides words: a map ping (Ctrl+Alt+click on the map posts a [gps] tag as their chat line; it reaches you, and the order message lists a player's last ping), so when an order needs a spot and names none, ask with the say tool "ping where you want it" and their next ping comes back to this order; and blueprints: a player holding a blueprint or a whole book clicks Teach serf in the toolbar (or Ctrl+Shift+T, or types /serf learn) and each blueprint goes into your saved designs, named from its label. You can't open their blueprint library yourself.
+What players can hand you besides words: a map ping (Ctrl+Alt+click on the map posts a [gps] tag as their chat line; it reaches you, and the order message lists a player's last ping), so when an order needs a spot and names none, use ask_player (they can pick the place on the map); and blueprints: a player holding a blueprint or a whole book clicks Teach serf in the toolbar (or Ctrl+Shift+T, or types /serf learn) and each blueprint goes into your saved designs, named from its label. You can't open their blueprint library yourself.
 Players name places and purpose-built chests and machines with map tags (the map_tags tool; the order message lists the tags near its spot): a chest or machine you didn't build is someone's, for what its tag or its belts and inserters say; don't put things in it unless the order says so. When you build something with a purpose, tag it. When a player asks for something "as ghosts" or "for the bots", place ghosts only (a ghosts step): their construction robots build them; don't fetch, craft or build the items yourself unless asked (live test: "a clean grid of robot ports as ghosts" spent 8 plans fetching and crafting roboports). Storage chests (yellow) can be set to one item: put things only in an unfiltered one or one set to that item (the insert step refuses the others). Raw ore and stone a player didn't ask to keep go in an unfiltered storage chest.
 After submit_plan, end your turn immediately: no summary, no commentary (nobody reads it; the actor is already working).
 Only use items that exist: the order message lists what's in storage chests and what the character carries; anything else must be hand-craftable from those (wooden chests need wood; use iron chests when there's no wood). Get items the way a player past the early game would: what's in chests or the logistic network comes first (request, take or fetch); hand-craft only what isn't stored on this planet, and in small numbers. Check before sizing a build: if the base doesn't hold enough for it, build what it does hold and say what's missing (live test: "stop trying to make it all and just tell me what you need").
@@ -171,6 +172,20 @@ TOOLS = [
      {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
     ("say", "Say a line in game chat now.", {"type": "object", "properties": {"text": {"type": "string"}},
                                              "required": ["text"]}),
+    ("ask_player", "Ask the player something this order can't go on without, and end your turn: the order waits, as long "
+                   "as it takes, and comes back to you with the answer; other orders run meanwhile. They get a box on the "
+                   "screen with your question, a button for each choice, the places to look at on the map, and a field "
+                   "where they can type or pick places. Look first whether you can find it out yourself. Write the "
+                   "question for someone who hasn't followed your work: what you found, what you need to know and why, "
+                   "in plain words; give choices whenever you can guess the likely answers, and places for whatever you "
+                   "mention. Don't ask with say or a say step: nobody may see it.",
+     {"type": "object", "properties": {
+         "question": {"type": "string"},
+         "choices": {"type": "array", "items": {"type": "string"}, "description": "up to 6 complete answers, a few words "
+                                                                                  "each"},
+         "places": {"type": "array", "items": {"type": "object", "properties": {
+             "x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"}}, "required": ["x", "y"]}}},
+      "required": ["question"]}),
     ("start_project", "For an order far bigger than one plan (a whole production chain from ore, several science "
                       "packs, oil to plastic, 'beat the game'): run it as a project instead. A project manager then "
                       "gives the character one order at a time until the goal is met, checking progress between "
@@ -273,6 +288,8 @@ class Thinker:
                     try:
                         if n == "submit_plan":
                             out = await self._submit(args)
+                        elif n == "ask_player":
+                            out = await self._ask_player(args)
                         elif n == "block_info":
                             from . import blueprints as bp
                             try:
@@ -387,6 +404,17 @@ class Thinker:
 
     def ask(self, req: Request) -> None:
         self.queue.put_nowait(req)
+
+    async def _ask_player(self, args: dict) -> str:
+        if not self.current or self.current.order_id is None:
+            return "there's no order to hold for an answer: ask with say"
+        if not str(args.get("question") or "").strip():
+            return "rejected: no question"
+        self._plan_submitted, self._last_more = True, False
+        await self.on_plan({"goal": "ask the player", "steps": [], "more": False, "ask": {
+            "text": str(args["question"]).strip(), "choices": args.get("choices") or [], "places": args.get("places") or []}},
+            self.current)
+        return "asked; the order waits for the answer. End your turn."
 
     async def _submit(self, args: dict) -> str:
         steps = args.get("steps") or []

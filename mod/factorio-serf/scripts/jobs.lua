@@ -597,7 +597,8 @@ H.place = {
       -- inventory), then place. Search a little wider: a tree's center can sit outside the footprint.
       local others = 0
       for _, e in pairs(found) do
-        if e.type ~= "resource" and e.type ~= "tree" and e.type ~= "simple-entity" and e.type ~= "item-entity" then
+        if e.type ~= "resource" and e.type ~= "tree" and e.type ~= "simple-entity" and e.type ~= "item-entity"
+            and e.type ~= "entity-ghost" and e.type ~= "tile-ghost" then
           others = others + 1
         end
       end
@@ -611,7 +612,8 @@ H.place = {
       -- (corpses such as tree stumps and dropped items never block a building: naming one sent p8's planner around
       -- "stumps that block placement and can't be mined")
       local NOT_A_BLOCKER = { resource = true, corpse = true, ["character-corpse"] = true, ["item-entity"] = true,
-        character = true }
+        character = true, ["entity-ghost"] = true, ["tile-ghost"] = true }  -- (a ghost gives way to the real thing)
+      local ground = util.bad_ground_words(surface, job.entity, job.pos, job.dir)
       for _, e in pairs(found) do
         if not NOT_A_BLOCKER[e.type] then blockers[#blockers + 1] = e.name .. "@" .. xystr(e.position) end
       end
@@ -634,7 +636,9 @@ H.place = {
         end
       end
       local why
-      if #blockers > 0 then
+      if ground then
+        why = ground .. (#blockers > 0 and ("; also blocked by " .. table.concat(blockers, ", ", 1, math.min(#blockers, 4))) or "")
+      elseif #blockers > 0 then
         why = "blocked by " .. table.concat(blockers, ", ", 1, math.min(#blockers, 4))
       elseif #fluids >= 2 then
         why = "it would join " .. table.concat(fluids, " and ", 1, math.min(#fluids, 3))
@@ -646,7 +650,7 @@ H.place = {
       else
         why = "invalid spot (water, cliff or wrong tile)"
       end
-      if #blockers > 0 then
+      if #blockers > 0 or ground then
         local spot = surface.find_non_colliding_position(job.entity, job.pos, 12, 0.5)
         if spot then
           local w, h = proto.tile_width or 1, proto.tile_height or 1
@@ -2173,9 +2177,10 @@ H.build_ghosts = {
         for _, cand in ipairs(list) do if not job.skip[cand.unit_number] then left = left + 1 end end
         local trees = job.cleared and (" (cleared " .. job.cleared .. " trees/rocks in the way)") or ""
         local stuck = job.stuck_on and ("; gave up on " .. job.stuck_on .. " after 2 minutes stuck") or ""
-        if left == 0 then return ok("built " .. job.built .. " ghosts" .. trees .. "; none left here" .. stuck, { built = job.built }) end
+        if job.why then stuck = stuck .. "; couldn't build " .. table.concat(job.why, "; ") end
+        if left == 0 then return ok("built " .. job.built .. " ghosts" .. trees .. "; none left here" .. stuck, { built = job.built, why = job.why }) end
         return ok("built " .. job.built .. " ghosts; " .. left .. " left need items you don't have" .. stuck,
-          { built = job.built, left = left, missing = missing })
+          { built = job.built, left = left, missing = missing, why = job.why })
       end
       if args.limit and job.built >= args.limit then return ok("built " .. job.built .. " ghosts", { built = job.built }) end
       job.target = g
@@ -2219,6 +2224,11 @@ H.build_ghosts = {
         return nil
       end
       job.skip[g.unit_number] = true
+      job.why = job.why or {}
+      if #job.why < 6 then
+        job.why[#job.why + 1] = name .. " at " .. xystr(pos) .. ": "
+          .. (util.bad_ground_words(c.surface, name, pos, g.direction) or "something is in the way")
+      end
       job.target, job.stepped = nil, nil
       job.last_event = game.tick
       return nil
@@ -2231,6 +2241,67 @@ H.build_ghosts = {
     job.built = job.built + 1
     job.target = nil
     return nil
+  end,
+}
+
+-- Put floor tiles down from the inventory: landfill on water, soil, concrete. tiles = { {x,y}, ... }, or
+-- under = the name of a building (with x, y, direction): the tiles under it that it can't stand on.
+H.ground = {
+  start = function(a, job)
+    local c, args = a.char, job.args
+    local item = prototypes.item[args.item or "landfill"]
+    job.as = item and item.place_as_tile_result
+    if not job.as then return fail(tostring(args.item) .. " isn't something you put on the ground") end
+    job.item, job.todo, job.done, job.bad = item.name, {}, 0, {}
+    if args.under then
+      local p = util.pos(args.position or { args.x, args.y })
+      if not (p and p.x and prototypes.entity[args.under]) then return fail("ground needs under=<building>, x, y") end
+      job.todo = util.bad_ground(c.surface, args.under, p, util.parse_dir(args.direction))
+      if #job.todo == 0 then return ok("the ground there already carries a " .. args.under, { placed = 0 }) end
+    else
+      for _, t in ipairs(args.tiles or {}) do
+        local x, y = tonumber(t.x or t[1]), tonumber(t.y or t[2])
+        if x and y and #job.todo < 400 then job.todo[#job.todo + 1] = { x = math.floor(x), y = math.floor(y) } end
+      end
+      if #job.todo == 0 then return fail("ground needs tiles=[[x,y],...] or under=<building> with x, y") end
+    end
+  end,
+  tick = function(a, job)
+    local c = a.char
+    local t = job.todo[1]
+    if t then
+      local center = { x = t.x + 0.5, y = t.y + 0.5 }
+      local near = approach(a, job, center, c.build_distance - 0.5)
+      if near == nil then return nil end
+      if type(near) == "table" then return fail(near.msg .. " (" .. job.done .. " tiles placed)", { placed = job.done }) end
+      if not util.cheat() and c.get_item_count(job.item) < 1 then
+        return fail("out of " .. job.item .. ": " .. job.done .. " placed, " .. #job.todo .. " to go",
+          { placed = job.done, missing = { [job.item] = #job.todo } })
+      end
+      table.remove(job.todo, 1)
+      local here, as, fits = c.surface.get_tile(t.x, t.y), job.as, true
+      if here.name == as.result.name then return nil end
+      if as.tile_condition and #as.tile_condition > 0 then
+        fits = false
+        for _, ok_tile in ipairs(as.tile_condition) do if ok_tile.name == here.name then fits = true end end
+      end
+      local hits = false
+      for layer in pairs(as.condition.layers) do if here.collides_with(layer) then hits = true end end
+      if as.invert then hits = not hits end
+      if hits or not fits then
+        if #job.bad < 4 then job.bad[#job.bad + 1] = t.x .. "," .. t.y .. " (" .. here.name .. ")" end
+        job.refused = (job.refused or 0) + 1
+        return nil
+      end
+      c.surface.set_tiles({ { name = as.result.name, position = { t.x, t.y } } }, true, false, true, true)
+      if not util.cheat() then c.remove_item { name = job.item, count = 1 } end
+      job.done = job.done + 1
+      return nil
+    end
+    local refused = job.refused and ("; " .. job.item .. " can't go on " .. job.refused .. " of the tiles: "
+      .. table.concat(job.bad, ", ")) or ""
+    if job.done == 0 and job.refused then return fail("nothing placed" .. refused, { placed = 0 }) end
+    return ok("placed " .. job.done .. " " .. job.item .. refused, { placed = job.done })
   end,
 }
 
@@ -2314,6 +2385,8 @@ local function ghost_conflict(c, ename, p, dir)
       return "blocked by " .. o.name .. "@" .. o.position.x .. "," .. o.position.y
     end
   end
+  local ground = util.bad_ground_words(c.surface, ename, p, dir)
+  if ground then return ground end
   if not util.drill_has_ore(c.surface, proto, p) then
     return "nothing it can mine under it (a drill goes only where its mining area holds ore)"
   end

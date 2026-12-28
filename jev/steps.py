@@ -217,6 +217,9 @@ def describe(step: dict) -> str:
         return "have robots bring " + ", ".join(f"{n} {k}" for k, n in (step.get("items") or {}).items())
     if d == "sweep":
         return f"mark rocks and trees {step.get('x1')},{step.get('y1')} to {step.get('x2')},{step.get('y2')} for bots"
+    if d == "landfill":
+        return f"put {step.get('item') or 'landfill'} " + (f"under the {step['under']}{at}" if step.get("under") else
+                                                           f"on {len(step.get('tiles') or [])} tiles")
     if d == "tag":
         return f"tag {step.get('x')},{step.get('y')} \"{step.get('text')}\""
     if d == "bus":
@@ -1243,6 +1246,25 @@ class Runner:
             return {"ok": True, "msg": f"no {s['item']} on the belts there"}
         return r
 
+    async def _do_landfill(self, s):
+        """Floor tiles from the inventory: landfill under a building that stands in water, or the tiles named."""
+        item, a = str(s.get("item") or "landfill"), {"op": "ground"}
+        a["item"] = item
+        if s.get("under"):
+            a.update({k: s[k] for k in ("under", "x", "y", "direction") if s.get(k) is not None})
+        else:
+            a["tiles"] = [list(t) for t in s.get("tiles") or []]
+        for _ in range(2):  # it says how many it takes once it runs out: get those, go on
+            r = await self._act(a, timeout=600)
+            need = (r.get("missing") or {}).get(item)
+            if r.get("ok") or not need:
+                return r
+            got = await self.ensure(item, int(need))
+            if not got.get("ok"):
+                return {"ok": False, "msg": f"needs {need} {item}: {got.get('msg')}", "missing": {item: need},
+                        "unobtainable": True}
+        return r
+
     async def _do_wait_research(self, s):
         """Wait until a tech is researched, so later steps can use what it unlocks (p3: "place electric drills once
         their research is done" had no way to say it, so the order ended half done). Queues the tech if it isn't
@@ -2192,7 +2214,7 @@ class Runner:
                 if remaining:
                     # still there: place each one directly (it walks its own way; dense underground layouts can
                     # wall a spot off from the ghost builder's approach)
-                    misses = 0
+                    misses, why = 0, []
                     for e in [e for e in (sc.get("ents") or []) if e.get("ghost")]:
                         a = {"op": "place", "name": e["n"], "x": e["x"], "y": e["y"]}
                         if e.get("d"):
@@ -2205,12 +2227,17 @@ class Runner:
                             misses = 0
                         else:
                             misses += 1
+                            if str(pr.get("msg")) not in why:
+                                why.append(str(pr.get("msg"))[:260])
                             if misses >= 6:  # walled off or blocked: the planner hears about it, not 500 more tries
                                 break
                     sc = await self.g.scan(center=p, radius=int(float(s.get("radius", 32))) + 1)
                     remaining = sum(1 for e in (sc.get("ents") or []) if e.get("ghost"))
-                return {"ok": True, "msg": f"built {built_total} ghosts; none left"
-                        + (f" ({remaining} ghosts there I couldn't build)" if remaining else ""), "built": built_total}
+                    if remaining:  # nothing built is a failure, and why matters (28 Dec 2026: "built 0 ghosts" went
+                        # down as done, and the player was told the towers were up)
+                        return {"ok": built_total > 0, "built": built_total, "left": remaining, "msg":
+                                f"built {built_total} ghosts; {remaining} there I couldn't build: " + "; ".join(why[:4])}
+                return {"ok": True, "msg": f"built {built_total} ghosts; none left", "built": built_total}
             if last_left is not None and left >= last_left and not r.get("built"):
                 return {"ok": False, "msg": f"built {built_total}; {left} ghosts left that I can't build "
                         f"(missing {missing})", "missing": missing, "built": built_total, "left": left}

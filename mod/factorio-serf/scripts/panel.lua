@@ -59,6 +59,9 @@ local function state_of(a)
     return t, t, C.thinking, secs .. "s"
   end
   if doing then return doing, doing:gsub(" %(.*", ""), C.doing end
+  if st == "waiting" and a.board and #(a.board.asks or {}) > 0 then
+    return "waiting for your answer", "needs an answer", C.warn
+  end
   if st == "waiting" then
     return "waiting for orders" .. (a.owner and (" from " .. a.owner) or ""), "ready for orders", C.dim
   end
@@ -131,6 +134,15 @@ function panel.draw_left(p, cards, brand)
           tooltip = "What your serf is doing: its plan's steps and its queue" }
       end
       f.caption = brand.title
+      -- here, not in the cards: those are drawn again twice a second, and a click could fall between two buttons
+      local row, book = f.buttons, storage.asks and storage.asks[p.index]
+      local waits = book and book.hidden and #book.list > 0
+      if waits and not row.answer then
+        row.add { type = "button", name = "answer", caption = "Answer", tags = { serf_ask = "show" },
+          tooltip = "Your serf is waiting for an answer" }
+      elseif row.answer and not waits then
+        row.answer.destroy()
+      end
       local body = f.body
       body.clear()
       for i, a in ipairs(cards) do
@@ -181,7 +193,7 @@ function panel.draw_strip(parent, a)
   for _, o in ipairs(b.recent or {}) do if o.status == "failed" then failed = failed + 1 end end
   local chips = {}
   if #(b.queue or {}) > 0 then chips[#chips + 1] = color(C.dim, #b.queue .. " queued") end
-  if now and now.needs then chips[#chips + 1] = color(C.thinking, "needs you") end
+  if (now and now.needs) or #(b.asks or {}) > 0 then chips[#chips + 1] = color(C.thinking, "needs you") end
   if failed > 0 then chips[#chips + 1] = color(C.bad, failed .. " failed lately") end
   if #chips > 0 then parent.add { type = "label", caption = "[font=default-small]" .. table.concat(chips, "   ") .. "[/font]" } end
 end
@@ -239,6 +251,9 @@ local function fill_tasks(box)
         end
       elseif now and b.thinking then
         add_line(box, color(C.thinking, "Planning it..."))
+      end
+      for _, o in ipairs(b.asks or {}) do
+        add_line(box, color(C.warn, "Waiting for your answer: ") .. "#" .. tostring(o.id) .. " " .. tostring(o.text or ""))
       end
       local q = b.queue or {}
       add_line(box, "[font=default-bold]Queue:[/font] " .. (#q == 0 and color(C.dim, "empty") or ""))

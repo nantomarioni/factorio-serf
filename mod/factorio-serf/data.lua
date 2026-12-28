@@ -27,6 +27,18 @@ data:extend {
     consuming = "none",
     action = "lua",
   },
+  -- "Pick on map" in the serf's windows (scripts/pick.lua): click a place, its coordinates go into the text
+  {
+    type = "selection-tool",
+    name = "factorio-serf-pick",
+    icon = "__base__/graphics/icons/signal/signal-map-marker.png",
+    icon_size = 64,
+    flags = { "only-in-cursor", "spawnable", "not-stackable" },
+    hidden = true,
+    stack_size = 1,
+    select = { border_color = { 1, 0.7, 0.2 }, cursor_box_type = "copy", mode = { "nothing" } },
+    alt_select = { border_color = { 1, 0.7, 0.2 }, cursor_box_type = "copy", mode = { "nothing" } },
+  },
   -- The chat window: questions about the player's own game (scripts/chat.lua)
   {
     type = "custom-input",

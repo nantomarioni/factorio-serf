@@ -29,7 +29,7 @@ SYSTEM = """You run projects for {name}, a character in a Factorio 2.0 (Space Ag
 takes orders from chat and carries them out itself: it walks, mines, crafts and builds like a player. A player gave \
 it a goal too big for one order. You turn that goal into orders, one at a time, and give them to {name}; you don't \
 act in the world yourself. You look with your tools, note what to remember, and end each turn with give_order, \
-wait, or finish.
+wait, ask_player, or finish.
 
 The goal: {goal}
 (from {speaker})
@@ -58,7 +58,7 @@ Oil farther than ~300 tiles needs a powered pump at least every 300 tiles along 
 segment), or refining at the field with the products belted back. When a fluid line is dry, call pipes on the \
 starved machine: it walks the line and names the break; have that mended rather than a new line laid.
 - Each turn: look as much as you need (a few tool calls), note anything worth remembering (the plan, where things \
-are, what failed and why), then end with exactly one of give_order, wait or finish. {name} works on an order until \
+are, what failed and why), then end with exactly one of give_order, wait, ask_player or finish. {name} works on an order until \
 it's done or failed; then you get the next turn.
 - {name} standing still is lost time. Only wait when there is truly nothing else to order: while a new build fills or \
 research runs, give the next order the goal needs (somewhere else in the base), and check the earlier build in a later \
@@ -123,6 +123,16 @@ OWN_TOOLS = [
                                        "why": {"type": "string", "description": "a few plain words for the players' "
                                                "chat: what you're waiting for, and why there's nothing else to do"}},
       "required": ["minutes", "why"]}),
+    ("ask_player", "Ask the player something the project can't go on without (ends your turn). The project waits for "
+                   "the answer as long as it takes, so give an order instead while there's useful work. They get a box on "
+                   "the screen with your question, a button per choice, and the places to look at on the map. Write it "
+                   "for someone who hasn't followed your work: what you found, what you need to know and why.",
+     {"type": "object", "properties": {
+         "question": {"type": "string"},
+         "choices": {"type": "array", "items": {"type": "string"}, "description": "up to 6 complete answers"},
+         "places": {"type": "array", "items": {"type": "object", "properties": {
+             "x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"}}, "required": ["x", "y"]}}},
+      "required": ["question"]}),
     ("note", "Write a line in the project journal (your memory between turns): the plan, where things are, what "
              "failed and why.",
      {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
@@ -163,6 +173,7 @@ class Project:
         self.given = 0  # orders given, those before a restart included
         self.running: dict | None = None  # the order it waits for now
         self.player_lines: list[str] = []  # the players' own words: what focused mode takes as asked for
+        self.question: dict | None = None  # {id, text, choices, places}: the project waits for the player's answer
         self._nudged = asyncio.Event()  # ends a wait early
         self.heard: list[str] = []  # what players and the serf said, for the next report
         self.kept_research: list[str] = []  # techs the research keeper queued since the last report
@@ -188,6 +199,15 @@ class Project:
             self.player_lines = (self.player_lines + [text[:240]])[-20:]
             self.nudge()
 
+    def answer(self, who: str, text: str, dropped: bool = False) -> None:
+        q, self.question = self.question, None
+        if q and dropped:
+            self.hear("(settings)", f"{who} closed your question without answering (\"{q['text'][:300]}\"): do without it")
+        elif q:
+            self.hear(who, f"{text} (answering your question: \"{q['text'][:160]}\")")
+        self.save()
+        self.nudge()
+
     def nudge(self) -> None:
         self._nudged.set()
 
@@ -207,7 +227,7 @@ class Project:
             tmp.write_text(json.dumps({
                 "goal": self.goal, "speaker": self.speaker, "saved": time.time(), "tick": getattr(self.actor.g, "tick", 0),
                 "played": played(self.actor.g) - self.t0, "given": self.given, "turns": self.turns, "usd": self.usd,
-                "last": self.last, "heard": self.heard, "player_lines": self.player_lines, "running": self.running}, default=str))
+                "last": self.last, "heard": self.heard, "question": self.question, "player_lines": self.player_lines, "running": self.running}, default=str))
             tmp.replace(self.keep)
         except OSError as e:
             self._log({"kind": "error", "where": "save", "error": repr(e)})
@@ -224,6 +244,7 @@ class Project:
         self.t0 -= float(d.get("played") or 0)
         self.given, self.turns, self.usd = int(d.get("given") or 0), int(d.get("turns") or 0), float(d.get("usd") or 0)
         self.last, self.heard = d.get("last"), list(d.get("heard") or [])
+        self.question = d.get("question")
         self.player_lines = list(d.get("player_lines") or [])
         r = d.get("running")
         if r:
@@ -297,6 +318,8 @@ class Project:
                     self.status, self.summary = "out_of_time", "ran out of time"
                     break
                 await self._players_first()
+                while self.active and self.question:  # asked before a restart, or just now
+                    await self._sleep(1)
                 await awake(a.g, lambda: not self.active)  # nobody connected: the game stands still, and so does this
                 if not self.active:
                     break
@@ -320,6 +343,12 @@ class Project:
                     self.status = "done" if d.get("done") else "given_up"
                     self.summary = str(d.get("summary") or "")
                     break
+                if d.get("ask"):
+                    self.question = {"id": f"{a.name}-project-{int(time.time())}", **d["ask"]}
+                    self.last = {"text": "(you asked the player a question)", "outcome": "see what they said", "mins": 0}
+                    self.save()
+                    await a._ask_aloud(self.question["text"])
+                    continue
                 if d.get("order"):
                     await self._run_order(d["order"])
                 else:
@@ -337,9 +366,9 @@ class Project:
                        "level": p.get("level") if p else None})
         self.save()  # over: nothing to resume
         if self.status == "done":
-            await a.say(f"project done: {self.summary}"[:300])
+            await a.tell_long(self.speaker, "project done", f"project done: {self.summary}")
         elif self.status == "given_up":
-            await a.say(f"I'm stopping the project: {self.summary}"[:300])
+            await a.tell_long(self.speaker, "project stopped", f"I'm stopping the project: {self.summary}")
         return self.status
 
     async def _sleep(self, secs: float) -> None:
@@ -523,6 +552,11 @@ class Project:
                     elif n == "wait":
                         result["wait"], result["why"] = float(args.get("minutes", 5)), args.get("why", "")
                         out = "ok; your turn ends here"
+                    elif n == "ask_player":
+                        result["ask"] = {"text": str(args.get("question", "")).strip()[:1500],
+                                         "choices": [str(c)[:120] for c in args.get("choices") or []][:6],
+                                         "places": [p for p in args.get("places") or [] if isinstance(p, dict)][:12]}
+                        out = "asked; your turn ends here"
                     elif n == "finish":
                         result["finish"], result["done"] = True, bool(args.get("done"))
                         result["summary"] = str(args.get("summary", ""))
@@ -533,7 +567,7 @@ class Project:
                                                 "text": str(args.get("text", ""))[:1000]}) + "\n")
                         out = "noted"
                     elif n == "say":
-                        await self.actor.say(str(args.get("text", ""))[:300])
+                        await self.actor.tell_long(self.speaker, "about the project", str(args.get("text", "")))
                         out = "said"
                     elif n == "save_playbook":
                         from .library import save_playbook
@@ -580,7 +614,7 @@ class Project:
         if self.effort:
             kw["effort"] = self.effort
         prompt = ("Project journal so far:\n" + ("\n".join(self.journal()) or "(empty)") + "\n\n" + report +
-                  "\n\nYour turn: look as needed, note what to remember, then give_order, wait or finish.")
+                  "\n\nYour turn: look as needed, note what to remember, then give_order, wait, ask_player or finish.")
         t0 = time.time()
         text = ""
         async for m in query(prompt=prompt, options=ClaudeAgentOptions(**kw)):
