@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import craft, decide, mode, quickbuild
+from . import craft, decide, mode, quickbuild, rules
 from .project import OBVIOUS, Project
 from .fastpaths import FastPaths
 from .game import Game, play_sleep
@@ -425,6 +425,11 @@ class Actor(FastPaths):
     async def _settings_command(self, msg: str) -> bool:
         """The owner's "@serf set effort high" / "@serf use sonnet" / "@serf settings": changed at once, no model
         call. False when the line is something else."""
+        r = rules.command(msg)
+        if r:
+            self.log({"kind": "rules", "text": msg, "reply": r})
+            await self.say(r)
+            return True
         text = re.sub(r"@\S+", "", msg).strip().lower()
         if len(text) > 40:
             return False
@@ -451,7 +456,7 @@ class Actor(FastPaths):
             return True
         if re.fullmatch(r"(?:show\s+)?settings\W*", text):
             await self.say(f"{self.settings_words()}. Change: @serf focus|independent, @serf set effort "
-                           "low|medium|high|max, @serf use opus|sonnet|haiku")
+                           "low|medium|high|max, @serf use opus|sonnet|haiku, @serf remember: <a rule>, @serf rules")
             return True
         return False
 
@@ -1039,6 +1044,12 @@ class Actor(FastPaths):
             t["title"] = title_of(text) or t["title"]
             t["named"] = True
             return
+        r = rules.command(text) if act == "say" else None
+        if r:
+            self.log({"kind": "rules", "text": text, "reply": r})
+            self.tasks._add(t, speaker, text)
+            self.tasks._add(t, self.name, r)
+            return
         pr = self.project if self.project and getattr(self.project, "task_id", None) == t["id"] else None
         if t.get("project"):
             if act == "stop" and pr and pr.active:
@@ -1090,6 +1101,16 @@ class Actor(FastPaths):
             if isinstance(sp, (list, tuple)) and len(sp) == 2:
                 o.speaker_at = (float(sp[0]), float(sp[1]))
             o.acked = "now"  # the window shows that it has it
+        r = rules.command(text)
+        if r:  # not work: a rule for all work. Its task is done as it comes in, with the answer under it
+            o = Order(self.next_id, text, speaker, "plan", [])
+            self.next_id += 1
+            self.orders.append(o)
+            made(o)
+            o.status = "done"
+            self.tasks.msg(o, self.name, r)
+            self.log({"kind": "rules", "text": text, "reply": r})
+            return
         talk = ""
         if ev.get("chat"):  # made from an answer in the Ask window: that conversation is what it's about
             try:
@@ -2148,7 +2169,7 @@ class Actor(FastPaths):
         fut = asyncio.get_running_loop().create_future()
         self._plan_waiters[o.id] = fut
         o.status = "thinking"
-        text = ("" if self.independent else mode.PLAN) + text
+        text = rules.prompt() + ("" if self.independent else mode.PLAN) + text
         self.thinker.ask(Request("order" if o.plans == 0 else "report", text, o.id, effort=effort))
         if o.plans == 0 and self.prefetch:
             self._prefetching = asyncio.create_task(self._prefetch(o))

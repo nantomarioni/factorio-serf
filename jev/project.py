@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from . import mode, progress
+from . import mode, progress, rules
 from .game import awake, play_sleep, played
 from .thinker import TOOLS
 
@@ -607,6 +607,7 @@ class Project:
             system += "\nPlaybooks saved by earlier projects (orders that worked; adapt places to this world):\n" + \
                 "\n".join(f"- {n} (when: {b.get('when')}; got: {b.get('result') or '?'}): " + " | ".join(b["orders"])
                           for n, b in list(books.items())[-12:])
+        system += "\n" + rules.prompt()
         if self.focused:
             system += mode.PROJECT.format(name=self.actor.name, speaker=self.speaker)
         kw = dict(system_prompt=system, mcp_servers={"world": server}, tools=[],

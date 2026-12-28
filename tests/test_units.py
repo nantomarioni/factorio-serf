@@ -2781,6 +2781,32 @@ def test_tasks_window():
 
 
 
+def test_rules():
+    import os
+    import tempfile
+    from jev import rules
+    was = {k: os.environ.get(k) for k in ("JEV_LIBRARY", "SERF_RULES")}
+    os.environ["JEV_LIBRARY"] = tempfile.mkdtemp()
+    os.environ.pop("SERF_RULES", None)
+    try:
+        check("rules: none, nothing in the prompts", rules.prompt() == "" and "remember" in rules.command("@serf rules"))
+        a = rules.command("@serf remember: branch off belts with splitters, never inserters")
+        os.environ["SERF_RULES"] = '["Factories live off the bus."]'
+        b = rules.command("remember to keep belts short")
+        check("rules: kept, numbered after the server's own", "rule 1" in a and "rule 3" in b and rules.words().splitlines() == [
+            "1. Factories live off the bus.", "2. branch off belts with splitters, never inserters", "3. keep belts short"]
+            and "1. Factories" in rules.prompt(), (a, b, rules.words()))
+        check("rules: once each; the server's can't be dropped here", "already" in rules.command("rule: Keep belts short")
+              and "config" in rules.command("forget rule 1") and "splitters" in rules.command("@serf forget rule 2")
+              and "no rule 9" in rules.command("forget rule 9") and len(rules.own()) == 1)
+        check("rules: other lines are left alone", all(rules.command(x) is None for x in (
+            "@serf build a belt", "forget it", "do you remember the farm?", "what are the ratios")))
+    finally:
+        for k, v in was.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

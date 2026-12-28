@@ -15,7 +15,7 @@ import re
 import time
 from pathlib import Path
 
-from . import gamestate as gs
+from . import gamestate as gs, rules
 
 log = logging.getLogger("jev.advisor")
 
@@ -243,7 +243,8 @@ class Advisor:
                 return handler
             made.append(tool(tname, desc, schema)(make(tname)))
         self.workdir.mkdir(parents=True, exist_ok=True)
-        return ClaudeAgentOptions(system_prompt=SYSTEM, mcp_servers={"game": create_sdk_mcp_server("game", tools=made)},
+        return ClaudeAgentOptions(system_prompt=SYSTEM + "\n\n" + rules.prompt(),
+                                  mcp_servers={"game": create_sdk_mcp_server("game", tools=made)},
                                   tools=[], allowed_tools=[f"mcp__game__{t[0]}" for t in TOOLS], setting_sources=[],
                                   model=self.model, effort=self.effort, cwd=str(self.workdir), max_turns=25,
                                   stderr=lambda line: log.debug("[advisor cli] %s", line))

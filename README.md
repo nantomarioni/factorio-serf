@@ -85,6 +85,10 @@ works and makes the same tasks; one given in the window is only talked about the
 world (`jev/tasks.py`). With mod 0.8.0 tasks can be renamed, - and + in the title bar size the Tasks and Ask windows, and
 the panel at the top left shrinks to one line or hides (Ctrl+Shift+H, its toolbar button or `/serf panel` brings it back).
 
+**Rules** hold for all its work and outrank what it would choose and the lessons it wrote: `@serf remember: branch off belts
+with splitters, never inserters` (or the same line in the Tasks window), `@serf rules` lists them, `@serf forget rule 2`
+drops one. A server's owner can set some for good with `SERF_RULES`, a JSON list (`jev/rules.py`).
+
 When the serf can't go on without you, its **question stays on the screen** until you answer (mod 0.6.0): buttons for
 the likely answers, places to look at on the map, and a field for your own words. **Pick on map** lets you click places,
 whose coordinates go into the text (also in the chat window). The order waits as long as you like, through restarts too,
