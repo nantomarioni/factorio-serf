@@ -174,6 +174,7 @@ class Project:
         self.running: dict | None = None  # the order it waits for now
         self.player_lines: list[str] = []  # the players' own words: what focused mode takes as asked for
         self.question: dict | None = None  # {id, text, choices, places}: the project waits for the player's answer
+        self.task_id: str | None = None  # its task in the Tasks window (jev/tasks.py)
         self._nudged = asyncio.Event()  # ends a wait early
         self.heard: list[str] = []  # what players and the serf said, for the next report
         self.kept_research: list[str] = []  # techs the research keeper queued since the last report
@@ -227,7 +228,7 @@ class Project:
             tmp.write_text(json.dumps({
                 "goal": self.goal, "speaker": self.speaker, "saved": time.time(), "tick": getattr(self.actor.g, "tick", 0),
                 "played": played(self.actor.g) - self.t0, "given": self.given, "turns": self.turns, "usd": self.usd,
-                "last": self.last, "heard": self.heard, "question": self.question, "player_lines": self.player_lines, "running": self.running}, default=str))
+                "last": self.last, "heard": self.heard, "question": self.question, "task_id": self.task_id, "player_lines": self.player_lines, "running": self.running}, default=str))
             tmp.replace(self.keep)
         except OSError as e:
             self._log({"kind": "error", "where": "save", "error": repr(e)})
@@ -244,7 +245,7 @@ class Project:
         self.t0 -= float(d.get("played") or 0)
         self.given, self.turns, self.usd = int(d.get("given") or 0), int(d.get("turns") or 0), float(d.get("usd") or 0)
         self.last, self.heard = d.get("last"), list(d.get("heard") or [])
-        self.question = d.get("question")
+        self.question, self.task_id = d.get("question"), d.get("task_id")
         self.player_lines = list(d.get("player_lines") or [])
         r = d.get("running")
         if r:
@@ -347,7 +348,7 @@ class Project:
                     self.question = {"id": f"{a.name}-project-{int(time.time())}", **d["ask"]}
                     self.last = {"text": "(you asked the player a question)", "outcome": "see what they said", "mins": 0}
                     self.save()
-                    await a._ask_aloud(self.question["text"])
+                    await a._ask_aloud(self.question["text"], self)
                     continue
                 if d.get("order"):
                     await self._run_order(d["order"])

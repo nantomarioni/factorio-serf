@@ -797,6 +797,7 @@ def test_question_marks_order():
     o.status = "working"
     said = []
     a = SimpleNamespace(name="serf", current=o, project=None, log=lambda r: None, last_said=None,
+                        tasks=SimpleNamespace(msg=lambda *x: None, quiet=lambda o: False),
                         _heard=lambda who, t: None,
                         g=SimpleNamespace(say=lambda t: asyncio.sleep(0, said.append(t))))
     asyncio.run(Actor.say(a, "acid plant has sulfur now. Want me to divert adv circuits to the PU build?"))
@@ -2540,7 +2541,8 @@ def test_questions():
             P._decide, P._probe, P._audit = real
         check("question: a project waits for its answer, small talk doesn't end that", held == 1 and kept == "build more plastic?"
               and shown == ['project: "purple science"'] and "yes (answering your question" in turns[1], (held, kept, shown, turns[1:]))
-        check("project: a long summary goes whole into a window", any("the rest is in the window" in x for x in a.g.lines[-2:]),
+        check("project: a long summary goes whole into a window", any("the rest is in Tasks" in x for x in a.g.lines[-2:])
+              and a.tasks.of_project(p)["msgs"][-1]["text"].count("lacks") == 15,
               a.g.lines[-2:])
     asyncio.run(go())
 
@@ -2560,6 +2562,218 @@ def test_ghosts_that_cannot_be_built():
                 "ok": False, "msg": "cannot place agricultural-tower: 4 of the 9 tiles under it are ground it can't stand on"}
     r = asyncio.run(Runner(G())._do_build_ghosts({"x": 169.5, "y": 84.5, "radius": 4}))
     check("build_ghosts: nothing built is a failure that says why", not r["ok"] and "tiles under it" in r["msg"], r)
+
+
+
+def test_tasks_window():
+    import asyncio
+    import tempfile
+    from jev.actor import Actor, unchecked
+    from jev.chat_reader import ChatDecision
+    d = Path(tempfile.mkdtemp())
+
+    class Mod:
+        """What the mod does with API.tasks, to compare its copy with the app's."""
+        def __init__(self):
+            self.by, self.calls = {}, 0
+
+        def tasks(self, ids, changes):
+            self.calls += 1
+            resend = []
+            for c in changes:
+                t = self.by.get(c["id"])
+                if c["base"] == 0:
+                    t = self.by[c["id"]] = {"rev": 0, "head": {}, "msgs": [], "subs": [], "steps": []}
+                if not t or t["rev"] != c["base"]:
+                    resend.append(c["id"])
+                    continue
+                t["head"].update(c.get("head") or {})
+                for k in ("msgs", "subs", "steps"):
+                    if k in c:
+                        for x in c[k]["set"]:
+                            t[k][x["i"] - 1:x["i"]] = [x["v"]]
+                        del t[k][c[k]["n"]:]
+                t["rev"] = c["rev"]
+            self.by = {i: self.by[i] for i in ids if i in self.by}
+            return {"resend": resend}
+
+    class G:
+        name, away, empty, tick, surface = "serf", False, False, 5_000_000, "gleba"
+
+        def __init__(self):
+            self.lines, self.events, self.chat, self.mod = [], asyncio.Queue(), asyncio.Queue(), Mod()
+
+        def played(self):
+            return 0.0
+
+        async def say(self, t):
+            self.lines.append(t)
+
+        async def me(self):
+            return {"position": [0, 0], "inventory": {}}
+
+        async def call(self, op, **k):
+            if op == "tasks":
+                return self.mod.tasks(k["ids"], k["changes"])
+            if op == "chat_get":
+                return {"messages": [{"who": "you", "text": "why slow?"}, {"who": "serf", "text": "add a second belt"}]}
+            return {}
+
+        async def cancel(self, *a):
+            pass
+
+        async def status(self, **k):
+            pass
+
+        async def tell(self, *a):
+            pass
+
+    def actor():
+        a = Actor(G(), None, d, "serf", think=False)
+        a.tasks.path = d / "tasks.json"
+        a.runner.tidy = a._mine_near = lambda *x, **k: asyncio.sleep(0)
+        a.runner.pick_pole = lambda *x: asyncio.sleep(0, "small-electric-pole")
+        a.asked_for, a.ran = [], []
+
+        class R:
+            def needs(self, n):
+                return {}
+        a.runner.reach_now = lambda: asyncio.sleep(0, R())
+
+        async def run(st):
+            a.ran.append(st)
+            return a.results.pop(0) if a.results else {"ok": True, "msg": "did " + st["do"]}
+        a.runner.run, a.results = run, []
+
+        async def nothing(*x, **k):
+            return ""
+        a._others_words = a._tags_near = a._keep_lights_on = nothing
+        a._recovery = lambda *x, **k: asyncio.sleep(0, ("replan", 1.0))
+        a._check = lambda e: asyncio.sleep(0, (True, ""))
+
+        async def read(speaker, msg, explicit, assigned=False):
+            a.read = msg
+            return ChatDecision(True, a.action if not assigned else "new_job", reply=a.reply if not assigned else "")
+        a._read_chat, a.action, a.reply = read, "none", ""
+        return a
+
+    def plans(a, *ps):
+        ps = list(ps)
+
+        async def ask(o, text, timeout=600, effort=None):
+            a.asked_for.append(text)
+            return ps.pop(0) if ps else {"goal": "", "steps": [], "more": False, "done_text": "nothing left"}
+        a._ask_plan = ask
+
+    async def until(f):
+        for _ in range(300):
+            if f():
+                return True
+            await asyncio.sleep(0.01)
+        return False
+
+    import jev.actor as mod_actor
+    real_sleep = mod_actor.play_sleep
+    mod_actor.play_sleep = lambda *x, **k: asyncio.sleep(0)
+
+    async def go():
+        a = actor()
+        a.results = [{"ok": True, "msg": "mined 1"}, {"ok": False, "msg": "4 of the 9 tiles are water"}]
+        plans(a, {"goal": "farms", "more": False, "steps": [{"do": "mine_at", "x": 1, "y": 2, "part": "Remove towers"},
+                                                           {"do": "place", "name": "agricultural-tower", "x": 5, "y": 6,
+                                                            "part": "Build farms"}, {"do": "say", "text": "up"}]},
+              {"goal": "farms", "more": False, "done_text": "all three run",
+               "steps": [{"do": "landfill", "x": 5, "y": 6, "under": "agricultural-tower", "part": "Build farms"},
+                         {"do": "place", "name": "agricultural-tower", "x": 5, "y": 6}],
+               "expect": [{"check": "working", "recipe": "agricultural-tower", "count": 3, "near": [5, 6], "part": "Build farms"}]})
+        loop = asyncio.create_task(a._work_loop())
+        await a._task_event({"act": "new", "agent": "serf", "player": "nico", "ref": "r1", "chat": "c1",
+                             "text": "clean up the farms at [gps=1,2,gleba]", "position": [3, 4]})
+        o = a.orders[0]
+        await until(lambda: o.status == "done")
+        await a.tasks.sync()
+        t = a.g.mod.by["1"]
+        subs = [(s["title"], s["state"]) for s in t["subs"]]
+        check("tasks: one from the window runs, shows there, and stays out of the game's chat", o.status == "done"
+              and t["head"]["ref"] == "r1" and t["head"]["status"] == "done" and a.g.lines == []
+              and [m["who"] for m in t["msgs"]] == ["nico", "serf"] and t["msgs"][-1]["text"] == "all three run"
+              and t["msgs"][0]["places"], (o.status, t["head"], a.g.lines, t["msgs"]))
+        check("tasks: subtasks go on over a replan, with a check of their own", subs == [
+            ("Remove towers", "ok"), ("Build farms", "ok"), ("Check the result", "ok")] and t["subs"][1].get("checked")
+            and t["head"]["checked"] == "works", (subs, t["subs"], t["head"]))
+        st = t["steps"]
+        check("tasks: every step with its outcome, the failed try too; what was dropped is gone",
+              [(x["sub"], x["state"]) for x in st] == [(1, "ok"), (2, "fail"), (2, "ok"), (2, "ok"), (3, "ok"), (3, "ok")]
+              and "water" in st[1]["msg"] and st[0]["x"] == 1, st)
+        check("tasks: made from an Ask chat, the planner gets that chat", "add a second belt" in a.asked_for[0], a.asked_for[0][-600:])
+        n = a.g.mod.calls
+        await a.tasks.sync()
+        check("tasks: nothing new, nothing sent", a.g.mod.calls == n)
+        a.g.mod.by["1"]["rev"] = 1  # an older save was loaded
+        a.tasks.msg(o, "serf", "one more thing")
+        await a.tasks.sync()
+        w = a.tasks._wire(a.tasks.by["1"])
+        check("tasks: an older save gets the whole task again", all(a.g.mod.by["1"][k] == w[k] for k in ("head", "msgs", "subs", "steps")))
+
+        a.action = "answer"
+        a.reply = "yes, all three"
+        await a._task_event({"act": "say", "agent": "serf", "player": "nico", "id": "1", "text": "are they running?"})
+        check("tasks: a question under a finished task is answered there and doesn't start it again", o.status == "done"
+              and a.tasks.by["1"]["msgs"][-1]["text"] == "yes, all three" and "#1" in a.read and a.g.lines == [], (o.status, a.read))
+        a.action, a.reply = "reopen", "on it"
+        plans(a, {"goal": "", "steps": [{"do": "mine_at", "x": 1, "y": 1, "part": "Remove poles"}], "more": False, "done_text": "gone"})
+        await a._task_event({"act": "say", "agent": "serf", "player": "nico", "id": "1", "text": "the poles are still there"})
+        await until(lambda: o.status == "done")
+        a.tasks.refresh()
+        check("tasks: more work under a finished task starts it again, unchecked now", o.status == "done" and o.reopened == 1
+              and "poles are still there" in a.asked_for[-1] and a.tasks._wire(a.tasks.by["1"])["subs"][-1]["title"] in
+              ("Remove poles", "Check the result"), (o.status, a.tasks.by["1"]["checked"]))
+
+        hold = asyncio.Event()
+
+        async def slow(st):
+            await hold.wait()
+            return {"ok": True, "msg": "ok"}
+        a.runner.run = slow
+        plans(a, *[{"goal": "g", "steps": [{"do": "wait_x"}], "more": False}] * 3)
+        for x in ("job a", "job b", "job c"):
+            await a._task_event({"act": "new", "agent": "serf", "player": "nico", "text": x})
+        await until(lambda: a.current and a.current.text == "job a" and a.current.status == "working")
+        b, c = a.orders[-2], a.orders[-1]
+        await a._task_event({"act": "first", "agent": "serf", "player": "nico", "id": str(c.id)})
+        check("tasks: do this next", a._next_order() is c)
+        await a._task_event({"act": "stop", "agent": "serf", "player": "nico", "id": str(b.id)})
+        hold.set()
+        await until(lambda: c.status == "done")
+        check("tasks: stop ends only that task", (b.status, c.status, a.orders[-3].status) == ("cancelled", "done", "done"),
+              (b.status, c.status))
+        a.tasks._saved_t = 0
+        await a.tasks.sync()
+        z = actor()
+        z.tasks.load()
+        z.next_id = 9
+        await z.tasks.sync()
+        plans(z, {"goal": "", "steps": [], "more": False, "done_text": "fixed"})
+        lz = asyncio.create_task(z._work_loop())
+        await z._task_event({"act": "again", "agent": "serf", "player": "nico", "id": str(b.id)})
+        ob = z.order_by_id(b.id)
+        await until(lambda: ob.status == "done")
+        check("tasks: after a restart they're all there, and one can be tried again", set(z.g.mod.by) == {"1", "2", "3", "4"}
+              and ob.status == "done" and "job b" in z.asked_for[-1] and z.g.lines == [], (z.g.mod.by.keys(), ob.status))
+        loop.cancel()
+        lz.cancel()
+    try:
+        asyncio.run(go())
+    finally:
+        mod_actor.play_sleep = real_sleep
+    from jev.actor import PING_ME
+    check("question: asking for a ping, not talking about one", PING_ME.search("which towers? Ping one") and PING_ME.search(
+        "ping the 3 farms") and not PING_ME.search("I'm next to your ping with 7 seeds") and not PING_ME.search("ping me later"))
+    tower = [{"do": "place", "name": "agricultural-tower", "x": 1, "y": 1}]
+    check("lint: a build that should run needs a check that it does", unchecked({"steps": tower})
+          and unchecked({"steps": tower, "expect": [{"check": "powered"}]})
+          and not unchecked({"steps": tower, "expect": [{"check": "working"}]}) and not unchecked({"steps": tower, "more": True})
+          and not unchecked({"steps": [{"do": "place", "name": "steel-chest"}, {"do": "ghosts", "entities": []}]}))
 
 
 

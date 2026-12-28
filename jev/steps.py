@@ -199,6 +199,21 @@ def describe(step: dict) -> str:
     at = f" at {p[0]:g},{p[1]:g}" if p else ""
     if d == "place":
         return f"place {step.get('name')}{at}" + (f" facing {step['direction']}" if step.get("direction") else "")
+    if d == "mine_at":
+        return f"pick up {step.get('name') or 'what stands'}{at}"
+    if d == "clear":
+        only = step.get("only")
+        return f"clear {', '.join(map(str, only)) if isinstance(only, list) else only or 'everything of mine'} around {at[4:]}"
+    if d == "build_ghosts":
+        return f"build the planned buildings{at}"
+    if d == "upgrade":
+        return f"upgrade to {step.get('into')}{at}"
+    if d == "set_recipe":
+        return f"set {step.get('recipe')}{at}"
+    if d == "take":
+        return f"take {step.get('count') or ''} {step.get('item') or 'everything'} from{at[3:]}".replace("  ", " ")
+    if d in ("wait", "research"):
+        return f"wait {step.get('seconds', '')} s" if d == "wait" else f"research {step.get('tech')}"
     if d == "connect":
         return f"run {step.get('item')} from {step.get('from')} to {step.get('to')}"
     if d == "ghosts":
@@ -208,7 +223,7 @@ def describe(step: dict) -> str:
     if d in ("fetch", "craft", "mine"):
         return f"{d} {step.get('count', '')} {step.get('item') or step.get('recipe') or step.get('name')}"
     if d == "insert":
-        return f"put {step.get('count', '')} {step.get('item')} into the thing{at}"
+        return f"put {step.get('count', '')} {step.get('item')} into what's{at}"
     if d == "say":
         return "say: " + str(step.get("text", ""))[:60]
     if d == "hop":

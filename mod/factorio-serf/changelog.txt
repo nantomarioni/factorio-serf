@@ -1,4 +1,14 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.7.0
+Date: 2026-12-28
+  Features:
+    - The Tasks window (Ctrl+Shift+J) is now where you work with the serf: write a task there, talk about it, answer its questions, and stop it, try it again or do it next. No game chat needed (that still works, and makes the same tasks).
+    - Each task has its subtasks. Unfold one to see every step the serf took, what came of it, and where on the map.
+    - A finished task says whether its result was checked in the game.
+    - "Make this a task" under an answer in the Ask window.
+  Bugfixes:
+    - The panel says when the serf waits for your answer.
+---------------------------------------------------------------------------------------------------
 Version: 0.6.0
 Date: 2026-12-28
   Features:

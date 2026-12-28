@@ -7,7 +7,6 @@ local link = require("scripts.link")
 
 local panel = {}
 local NAME = "factorio_serf_panel"
-local TASKS = "factorio_serf_tasks"
 local NOTE = "factorio_serf_note"
 
 local C = {
@@ -88,7 +87,6 @@ local function shown(a)
 end
 
 function panel.refresh()
-  panel.refresh_tasks()
   storage.panel_hidden = storage.panel_hidden or {}
   local brand = storage.brand or { title = "Serfs" }
   local names = {}
@@ -122,7 +120,7 @@ function panel.draw_left(p, cards, brand)
     if #cards == 0 or storage.panel_hidden[p.index] then
       if f then f.destroy() end
     else
-      if f and not f.buttons then f.destroy() f = nil end  -- a panel from before the Ask button
+      if f and not (f.buttons and f.buttons.tasks) then f.destroy() f = nil end  -- a panel from an older version
       if not f then
         f = p.gui.left.add { type = "frame", name = NAME, caption = brand.title, direction = "vertical" }
         f.style.maximal_width = 440
@@ -130,8 +128,8 @@ function panel.draw_left(p, cards, brand)
         local row = f.add { type = "flow", name = "buttons", direction = "horizontal" }
         row.add { type = "button", caption = "Ask (Ctrl+Shift+K)", tags = { serf_chat = "toggle" },
           tooltip = "A chat about your game: it looks at your factory and answers" }
-        row.add { type = "button", name = TASKS .. "_open", caption = "Tasks (Ctrl+Shift+J)",
-          tooltip = "What your serf is doing: its plan's steps and its queue" }
+        row.add { type = "button", name = "tasks", caption = "Tasks (Ctrl+Shift+J)", tags = { serf_task = "toggle" },
+          tooltip = "Give your serf work, talk about it, and see each step it took" }
       end
       f.caption = brand.title
       -- here, not in the cards: those are drawn again twice a second, and a click could fall between two buttons
@@ -198,135 +196,6 @@ function panel.draw_strip(parent, a)
   if #chips > 0 then parent.add { type = "label", caption = "[font=default-small]" .. table.concat(chips, "   ") .. "[/font]" } end
 end
 
--- Serf tasks: a window (open it with Ctrl+Shift+J, the panel's Tasks button or /serf tasks) with each serf's order and
--- the steps of its plan (done, now, failed, to do), its queue and what finished lately. The serf's app sends this
--- (API.board); the window is rebuilt when that changes, and every 5 s for the clock. Live test: "It's unclear to me
--- the queue of actions that the agent is taking, I want to see the full list".
-local MARK = { ok = { "done", { 0.5, 0.95, 0.5 } }, run = { "now", { 1, 0.85, 0.3 } }, fail = { "failed", { 1, 0.4, 0.35 } },
-  todo = { "", { 0.7, 0.7, 0.7 } } }
-
-local function mins(secs)
-  secs = math.max(0, math.floor(secs))
-  if secs < 60 then return secs .. "s" end
-  return math.floor(secs / 60) .. "m " .. (secs % 60) .. "s"
-end
-
-local function add_line(parent, text, font)
-  local l = parent.add { type = "label", caption = font and ("[font=" .. font .. "]" .. text .. "[/font]") or text }
-  l.style.single_line = false
-  l.style.maximal_width = 460
-  return l
-end
-
-local function fill_tasks(box)
-  box.clear()
-  local names = {}
-  for name in pairs(storage.agents) do names[#names + 1] = name end
-  table.sort(names)
-  local any = false
-  for _, name in ipairs(names) do
-    local a = storage.agents[name]
-    if shown(a) then
-      any = true
-      local b = a.board or {}
-      local long, _, c, clock = state_of(a)
-      add_line(box, color(a.color, "[font=default-bold]" .. name .. "[/font]") .. "  " .. color(c, long)
-        .. (clock and color(C.dim, "  " .. clock) or ""))
-      local now = b.now
-      if now then
-        local secs = (now.secs or 0) + (game.tick - (a.board_tick or game.tick)) / 60
-        add_line(box, "[font=default-bold]Now:[/font] #" .. tostring(now.id) .. " " .. tostring(now.text or "")
-          .. color(C.dim, "  (" .. tostring(now.status or "") .. ", " .. mins(secs) .. ")"))
-      else
-        add_line(box, color(C.dim, "No order running."))
-      end
-      local plan = b.plan
-      if now and plan and plan.order == now.id then
-        if plan.goal and plan.goal ~= "" then add_line(box, "[font=default-bold]Plan:[/font] " .. tostring(plan.goal)) end
-        for i, st in ipairs(plan.steps or {}) do
-          local m = MARK[st.state or "todo"] or MARK.todo
-          local tag = m[1] ~= "" and (color(m[2], "[" .. m[1] .. "]") .. " ") or ""
-          add_line(box, "   " .. i .. ". " .. tag .. color(st.state == "todo" and C.dim or { 1, 1, 1 }, tostring(st.text or "")),
-            "default-small")
-        end
-      elseif now and b.thinking then
-        add_line(box, color(C.thinking, "Planning it..."))
-      end
-      for _, o in ipairs(b.asks or {}) do
-        add_line(box, color(C.warn, "Waiting for your answer: ") .. "#" .. tostring(o.id) .. " " .. tostring(o.text or ""))
-      end
-      local q = b.queue or {}
-      add_line(box, "[font=default-bold]Queue:[/font] " .. (#q == 0 and color(C.dim, "empty") or ""))
-      for _, o in ipairs(q) do
-        add_line(box, "   #" .. tostring(o.id) .. " " .. tostring(o.text or "") .. color(C.dim, "  (" .. tostring(o.by or "")
-          .. ((o.notes or 0) > 0 and (", +" .. o.notes .. " notes") or "") .. ")"), "default-small")
-      end
-      local r = b.recent or {}
-      if #r > 0 then
-        add_line(box, "[font=default-bold]Recent:[/font]")
-        for _, o in ipairs(r) do
-          local col = o.status == "done" and MARK.ok[2] or (o.status == "failed" and MARK.fail[2] or C.dim)
-          add_line(box, "   #" .. tostring(o.id) .. " " .. color(col, tostring(o.status or "")) .. "  " .. tostring(o.text or ""),
-            "default-small")
-        end
-      end
-      box.add { type = "line" }
-    end
-  end
-  if not any then add_line(box, color(C.dim, "No serf is connected.")) end
-end
-
-local function open_tasks(p)
-  local f = p.gui.screen[TASKS]
-  if f then return f end
-  f = p.gui.screen.add { type = "frame", name = TASKS, direction = "vertical" }
-  f.style.maximal_width = 500
-  local bar = f.add { type = "flow", direction = "horizontal" }
-  local title = bar.add { type = "label", caption = "[font=default-bold]Serf tasks[/font]" }
-  title.drag_target = f
-  local pad = bar.add { type = "label", caption = "" }  -- pushes the button right, and drags the window too
-  pad.style.horizontally_stretchable = true
-  pad.drag_target = f
-  bar.add { type = "button", name = TASKS .. "_close", caption = "Close", tooltip = "Ctrl+Shift+J opens it again" }
-  local sp = f.add { type = "scroll-pane", name = "scroll" }
-  sp.style.maximal_height = 560
-  sp.add { type = "flow", name = "box", direction = "vertical" }
-  f.auto_center = true
-  return f
-end
-
-function panel.refresh_tasks(force)
-  storage.tasks_open = storage.tasks_open or {}
-  local newest = 0
-  for _, a in pairs(storage.agents) do newest = math.max(newest, a.board_tick or 0) end
-  for idx in pairs(storage.tasks_open) do
-    local p = game.get_player(idx)
-    local f = p and p.connected and p.gui.screen[TASKS]
-    if not f then
-      storage.tasks_open[idx] = nil
-    elseif force or (storage.tasks_drawn or {})[idx] ~= newest or game.tick % 300 == 0 then
-      local ok, err = pcall(fill_tasks, f.scroll.box)
-      if not ok then panel.gui_error(p, err) end
-      storage.tasks_drawn = storage.tasks_drawn or {}
-      storage.tasks_drawn[idx] = newest
-    end
-  end
-end
-
-function panel.toggle_tasks(player)
-  storage.tasks_open = storage.tasks_open or {}
-  local f = player.gui.screen[TASKS]
-  if f then
-    f.destroy()
-    storage.tasks_open[player.index] = nil
-    return
-  end
-  local ok, err = pcall(open_tasks, player)
-  if not ok then return panel.gui_error(player, err) end
-  storage.tasks_open[player.index] = true
-  panel.refresh_tasks(true)
-end
-
 -- A GUI mistake (this code can't run on the headless test servers) shows once in chat instead of stopping the game.
 function panel.gui_error(player, err)
   storage.gui_errors = storage.gui_errors or {}
@@ -341,7 +210,6 @@ function panel.on_click(e)
   if not (el and el.valid) then return end
   local p = game.get_player(e.player_index)
   local name = el.name  -- read once: closing a window destroys the button that was clicked
-  if name == TASKS .. "_close" or name == TASKS .. "_open" then panel.toggle_tasks(p) end
   if name == NOTE .. "_close" and p.gui.screen[NOTE] then p.gui.screen[NOTE].destroy() end
 end
 

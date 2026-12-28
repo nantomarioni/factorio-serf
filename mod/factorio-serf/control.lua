@@ -11,6 +11,7 @@ local panel = require("scripts.panel")
 local chat = require("scripts.chat")
 local ask = require("scripts.ask")
 local pick = require("scripts.pick")
+local tasks = require("scripts.tasks")
 local triggers = require("scripts.triggers")
 local marks = require("scripts.marks")
 local late = require("scripts.late")
@@ -34,6 +35,7 @@ script.on_event(defines.events.on_tick, function()
   if game.tick % 30 == 0 then
     panel.refresh()
     chat.refresh()
+    tasks.refresh()
   end
   if game.tick % 60 == 0 then
     agents.respawn_tick()
@@ -180,6 +182,10 @@ API.note = function(req, ctx)
 end
 
 -- The chat window (scripts/chat.lua). Over UDP: only the app's own player.
+API.tasks = function(req)  -- the serf's tasks for the Tasks window (scripts/tasks.lua)
+  agent_of(req)
+  return tasks.api_tasks(req)
+end
 API.questions = ask.api_questions  -- the serf's open questions to players (scripts/ask.lua)
 API.chat_ask, API.chat_get, API.chat_status, API.chat_reply = chat.api_ask, chat.api_get, chat.api_status, chat.api_reply
 
@@ -254,7 +260,10 @@ local function cut(s, n) return s ~= nil and tostring(s):sub(1, n) or nil end
 API.board = function(req)
   local a = agent_of(req)
   local b = type(req.board) == "table" and req.board or {}
-  local out = { thinking = b.thinking == true, queue = {}, recent = {} }
+  local out = { thinking = b.thinking == true, queue = {}, recent = {}, asks = {} }
+  for i, o in ipairs(type(b.asks) == "table" and b.asks or {}) do
+    if i <= 8 then out.asks[i] = { id = tostring(o.id), text = cut(o.text, 200) } end
+  end
   if type(b.now) == "table" then
     out.now = { id = tonumber(b.now.id), text = cut(b.now.text, 160), status = cut(b.now.status, 20), secs = tonumber(b.now.secs) or 0,
       needs = cut(b.now.needs, 160) }
@@ -957,7 +966,7 @@ end
 
 -- Dev helper: run Lua in mod context (RCON only). Returns whatever the chunk returns.
 API.eval = function(req)
-  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick }, { __index = _G }))
+  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick, tasks = tasks }, { __index = _G }))
   if not fn then error(err) end
   return { result = fn() }
 end
@@ -1164,15 +1173,17 @@ script.on_event(defines.events.on_lua_shortcut, function(e)
 end)
 script.on_event("factorio-serf-chat", function(e) chat.toggle(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-teach", function(e) teach(game.get_player(e.player_index)) end)
-script.on_event("factorio-serf-tasks", function(e) panel.toggle_tasks(game.get_player(e.player_index)) end)
+script.on_event("factorio-serf-tasks", function(e) tasks.toggle(game.get_player(e.player_index)) end)
 script.on_event(defines.events.on_gui_click, function(e)
   chat.on_click(e)
   ask.on_click(e)
+  tasks.on_click(e)
   panel.on_click(e)  -- (checks the element is still there: a click may have closed its window)
 end)
 script.on_event(defines.events.on_gui_confirmed, function(e)
   chat.on_confirmed(e)
   ask.on_confirmed(e)
+  tasks.on_confirmed(e)
 end)
 script.on_event(defines.events.on_player_selected_area, pick.on_selected)
 
@@ -1248,7 +1259,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
   elseif sub == "answer" then
     ask.show(p)
   elseif sub == "tasks" then
-    panel.toggle_tasks(p)
+    tasks.toggle(p)
   elseif sub == "list" then
     local lines = {}
     for name, a in pairs(storage.agents) do
@@ -1263,7 +1274,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
       .. "  /serf rejoin [name]: it drops what it's doing and comes next to you, from anywhere.\n"
       .. "  /serf learn [name]: teach it the blueprint or book you're holding (or click Teach serf in the toolbar).\n"
       .. "  /serf remove [name]: send yours away (you get its items).  /serf list: who's here.\n"
-      .. "  /serf tasks (or Ctrl+Shift+J): what your serf is doing, its plan's steps and its queue.\n"
+      .. "  /serf tasks (or Ctrl+Shift+J): give your serf work, talk about it, see each step it took.\n"
       .. "  /serf chat (or Ctrl+Shift+K): ask about your game, in a window.\n"
       .. "  /serf answer: the question your serf is waiting on, back on the screen.\n"
       .. "  Talk to it in chat: @serf build more iron smelting")

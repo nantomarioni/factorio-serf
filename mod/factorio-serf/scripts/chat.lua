@@ -123,7 +123,7 @@ local function draw_messages(p, f, b)
     text_label(pane, "Ask anything about your game. The serf looks at your factory, then answers here.")
     text_label(pane, color(DIM, "For example: why is my green science stuck? What should I research next? "
       .. "How many furnaces do I need for this?"))
-    text_label(pane, color(DIM, "It only looks: to give it work, use the game's chat (@serf build ...)."))
+    text_label(pane, color(DIM, "It only looks: to give it work, use the Tasks window (Ctrl+Shift+J)."))
     return
   end
   c.unread = nil
@@ -145,6 +145,11 @@ local function draw_messages(p, f, b)
         end
       end
     end
+  end
+  local last = c.msgs[#c.msgs]
+  if last and last.who == "serf" and not c.busy then
+    pane.add { type = "button", caption = "Make this a task", tags = { serf_task = "compose", chat = c.id, title = c.title },
+      tooltip = "Have the serf do what it suggests here" }.style.top_margin = 6
   end
   if c.busy then
     pane.add { type = "label", name = "status", caption = status_words(c) }

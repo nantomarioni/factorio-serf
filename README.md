@@ -64,7 +64,7 @@ logistic robotics researched.
 
 It also answers game questions from this game's own recipes and the Factorio wiki: `@serf how do I make plastic?`,
 `@serf what's on vulcanus?`. With mod 0.4.1 the answer opens in a window you can scroll and copy from (older mods: a
-few chat lines only you see). Ctrl+Shift+J shows what it's doing and what's queued.
+few chat lines only you see). Ctrl+Shift+J shows its tasks.
 
 On a server you run (`--rcon`), questions are answered from **your own game**: `@serf ask why does my fruit line keep
 jamming?`, `@serf ask what should I research next?`. An advisor (`jev/advisor.py`) gets the state of your base and
@@ -75,7 +75,14 @@ questions work without it.
 With mod 0.5.0 this is a **chat window** (Ctrl+Shift+K, the toolbar button, the panel's Ask button or `/serf chat`):
 type in it, follow up, start a new chat for another topic and go back to older ones. Each chat has its own context and
 is kept in the save, each player has their own, and the places in an answer are buttons that open the map there.
-`@serf ask` goes on in the last chat, or starts one after 20 quiet minutes. It only looks: orders go in the game's chat.
+`@serf ask` goes on in the last chat, or starts one after 20 quiet minutes. It only looks: work goes in the Tasks window.
+
+With mod 0.7.0 work goes through the **Tasks window** (Ctrl+Shift+J, the panel's Tasks button or `/serf tasks`): write a
+task, talk about it below it, and answer its questions there. Each task has a few subtasks; unfold one for every step the
+serf took, what came of it and where on the map. "Done" says whether the result was checked in the game. Stop, Try again
+and Do this next are per task. "Make this a task" under an answer in the Ask window hands that over. The game's chat still
+works and makes the same tasks; one given in the window is only talked about there. The app keeps the last 25 tasks per
+world (`jev/tasks.py`).
 
 When the serf can't go on without you, its **question stays on the screen** until you answer (mod 0.6.0): buttons for
 the likely answers, places to look at on the map, and a field for your own words. **Pick on map** lets you click places,

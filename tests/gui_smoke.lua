@@ -85,6 +85,8 @@ function Element.destroy(e)
   end
   invalidate(e)
 end
+function Element.focus() end
+function Element.scroll_to_bottom(e) assert(e.type == "scroll-pane", "scroll on a " .. e.type) end
 local function root(is_screen)
   local r = setmetatable({ type = "flow", valid = true, children = {}, _named = {}, is_screen = is_screen,
     style = new_style("flow") }, Element)
@@ -109,7 +111,7 @@ package.preload["scripts.jobs"] = function()
   return { describe = function(job) if not job then return nil end return { op = job.op, walking_to = job.to } end }
 end
 package.preload["scripts.link"] = function()
-  return { online = function() return true end, push = function(_, ev) SENT = ev end, client_of = function() return "rcon" end }
+  return { online = function() return true end, push = function(_, ev) SENT = ev end, client_for_player = function() return "rcon" end, server_client = function() return "rcon" end, client_of = function() return "rcon" end }
 end
 
 local panel = require("scripts.panel")
@@ -155,31 +157,9 @@ for _, case in ipairs(BOARDS) do
   storage.agents = { serf = serf(case[2]) }
   game.tick = game.tick + 30
   run("panel strip: " .. case[1], function() panel.refresh() end)
-  run("tasks window opens: " .. case[1], function()
-    if player.gui.screen.factorio_serf_tasks then panel.toggle_tasks(player) end
-    panel.toggle_tasks(player)
-    assert(player.gui.screen.factorio_serf_tasks, "no window")
-    game.tick = game.tick + 30
-    panel.refresh()
-  end)
 end
 
 storage.agents = { serf = serf(FULL) }
-run("panel: the Tasks button and the window's Close button toggle it", function()
-  panel.refresh()
-  local f = player.gui.left.factorio_serf_panel
-  assert(f and f.buttons.factorio_serf_tasks_open, "no Tasks button on the panel")
-  if player.gui.screen.factorio_serf_tasks then panel.toggle_tasks(player) end
-  panel.on_click({ element = f.buttons.factorio_serf_tasks_open, player_index = 1 })
-  local w = player.gui.screen.factorio_serf_tasks
-  assert(w, "the Tasks button didn't open the window")
-  local close
-  local function find(e) for _, c in ipairs(e.children) do if c.name == "factorio_serf_tasks_close" then close = c end find(c) end end
-  find(w)
-  assert(close, "no Close button")
-  panel.on_click({ element = close, player_index = 1 })
-  assert(not player.gui.screen.factorio_serf_tasks, "Close didn't close it")
-end)
 run("panel: a panel from before the Ask button is replaced", function()
   if player.gui.left.factorio_serf_panel then player.gui.left.factorio_serf_panel.destroy() end
   player.gui.left:add { type = "frame", name = "factorio_serf_panel" }  -- the old shape: no buttons row
@@ -231,7 +211,7 @@ run("note: a wiki answer opens in a window with a close button, and a new one re
 end)
 
 run("question box: opens, keeps what's typed, answers, and goes", function()
-  package.preload["scripts.util"] = function() return { find_player = function() return player end } end
+  package.loaded["scripts.util"] = { find_player = function() return player end, xy = function(p) return { p.x, p.y } end }
   package.preload["scripts.pick"] = function() return { target = function() end } end
   player.play_sound = function() end
   local ask = require("scripts.ask")
@@ -246,6 +226,74 @@ run("question box: opens, keeps what's typed, answers, and goes", function()
   ask.on_confirmed({ element = f.input.field, player_index = 1 })
   assert(SENT and SENT.type == "answer" and SENT.id == "q1" and SENT.text == "half a though", "no answer sent")
   assert(not player.gui.screen.factorio_serf_ask, "the box stayed")
+end)
+
+run("tasks window: new task, steps in place, unfold, question, talk", function()
+  package.preload["scripts.util"] = nil
+  local tasks = require("scripts.tasks")
+  player.position, player.surface = { x = 1, y = 2 }, { name = "gleba" }
+  storage.agents = { serf = serf(FULL) }
+  local function walk(e, out) out = out or {} for _, c in ipairs(e.children) do out[#out + 1] = c walk(c, out) end return out end
+  local function win() return player.gui.screen.factorio_serf_tasks end
+  local function find(what, caption)
+    for _, c in ipairs(walk(win())) do
+      if c.tags.serf_task == what and (not caption or tostring(c.caption):find(caption, 1, true)) then return c end
+    end
+  end
+  local function click(what, caption) tasks.on_click({ element = assert(find(what, caption), "no " .. what), player_index = 1 }) end
+  local function shows(s) for _, c in ipairs(walk(win())) do if tostring(c.caption):find(s, 1, true) then return c end end end
+  tasks.toggle(player)
+  assert(win(), "no window")
+  win().body.main.input.field.text = "clean the farms"
+  click("send")
+  assert(SENT.type == "task" and SENT.act == "new" and SENT.text == "clean the farms" and SENT.agent == "serf", "no new task sent")
+  assert(shows("clean the farms"), "a sent task isn't listed")
+  local head = { label = "#4", title = "clean the farms", by = "otterplex", status = "working", created = 0, surface = "gleba",
+    checked = "", note = "", quiet = true, question = false, ended = false, ref = SENT.ref }
+  local r = tasks.api_tasks({ agent = "serf", ids = { "4" }, changes = { { id = "4", base = 0, rev = 1, head = head,
+    msgs = { n = 1, set = { { i = 1, v = { n = 1, who = "otterplex", text = "clean the farms" } } } },
+    subs = { n = 2, set = { { i = 1, v = { title = "Remove towers", state = "run" } }, { i = 2, v = { title = "Plant", state = "todo" } } } },
+    steps = { n = 2, set = { { i = 1, v = { sub = 1, text = "pick up a tower", state = "run", x = 3, y = 4 } },
+      { i = 2, v = { sub = 2, text = "place", state = "todo" } } } } } } })
+  assert(#r.resend == 0, "resend")
+  assert(shows("#4  clean the farms"), "the new task isn't the one shown")
+  local row = assert(find("fold", "Remove towers"), "no subtask")
+  tasks.api_tasks({ agent = "serf", ids = { "4" }, changes = { { id = "4", base = 1, rev = 2,
+    subs = { n = 2, set = { { i = 1, v = { title = "Remove towers", state = "ok" } } } },
+    steps = { n = 2, set = { { i = 1, v = { sub = 1, text = "pick up a tower", state = "ok", x = 3, y = 4, msg = "mined 1" } } } } } } })
+  assert(row.valid and row.caption:find("done", 1, true), "the row was drawn again, or didn't change")
+  click("fold", "Remove towers")
+  assert(shows("pick up a tower") and shows("mined 1"), "unfolding shows no steps")
+  assert(tasks.api_tasks({ agent = "serf", ids = { "4" }, changes = { { id = "4", base = 7, rev = 8 } } }).resend[1] == "4", "no resend")
+  local ask = require("scripts.ask")
+  ask.api_questions({ agent = "serf", questions = { { id = "q9", task = "4", player = "otterplex", text = "Which?", choices = { "all", "one" } } } }, {})
+  assert(not player.gui.screen.factorio_serf_ask, "the box opened over the window that shows it")
+  tasks.api_tasks({ agent = "serf", ids = { "4" }, changes = { { id = "4", base = 2, rev = 3, head = { status = "waiting", question = "q9" } } } })
+  assert(shows("all"), "no choices in the window")
+  win().body.main.input.field.text = "both"
+  click("send")
+  assert(SENT.type == "answer" and SENT.text == "both", "the answer didn't go out as one")
+  tasks.api_tasks({ agent = "serf", ids = { "4" }, changes = { { id = "4", base = 3, rev = 4, head = { status = "working", question = false } } } })
+  win().body.main.input.field.text = "and the belts"
+  click("send")
+  assert(SENT.act == "say" and SENT.id == "4", "a line under a task")
+  click("stop")
+  assert(SENT.act == "stop", "stop")
+  click("close")
+  assert(not win(), "close")
+  tasks.api_tasks({ agent = "serf", ids = { "4" }, changes = { { id = "4", base = 4, rev = 5, head = { status = "done", checked = "works", ended = 9 } } } })
+  assert(printed[#printed]:find("done", 1, true), "its end wasn't told in chat")
+  tasks.toggle(player)
+  assert(shows("checked in the game"), "how much done is worth")
+  tasks.refresh()
+  click("new")
+  win().body.main.input.field.text = "first"
+  click("send")
+  win().body.main.input.field.text = "second"
+  tasks.api_tasks({ agent = "serf", ids = { "5", "4" }, changes = { { id = "5", base = 0, rev = 1, head = { label = "#5",
+    title = "first", status = "queued", created = 0, ref = SENT.ref } } } })
+  click("send")
+  assert(SENT.act == "new" and SENT.text == "second", "the next task went out under the one that just arrived")
 end)
 
 print(FAILS == 0 and "\nALL OK" or ("\n" .. FAILS .. " FAILED"))

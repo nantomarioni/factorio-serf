@@ -109,6 +109,11 @@ local function safely(p, fn, ...)
   if not ok then panel.gui_error(p, err) end
 end
 
+function ask.find(p, id)
+  for _, q in ipairs(book_of(p).list) do if q.id == id then return q end end
+end
+
+-- True when it went out.
 local function answer(p, id, text, dropped)
   local b = book_of(p)
   for i, q in ipairs(b.list) do
@@ -122,10 +127,11 @@ local function answer(p, id, text, dropped)
       keep(p, b)
       table.remove(b.list, i)
       draw(p)
-      return
+      return true
     end
   end
 end
+ask.answer = answer
 
 local function send(p, id)
   local f = window(p)
@@ -219,6 +225,7 @@ function ask.api_questions(req, ctx)
       end
       now[p.index] = now[p.index] or {}
       table.insert(now[p.index], { id = tostring(q.id), agent = from, client = ctx.client, title = tostring(q.title or ""),
+        task = tostring(q.task or ""),
         text = tostring(q.text or ""):sub(1, 3000), choices = choices, places = places })
     end
   end
@@ -237,7 +244,9 @@ function ask.api_questions(req, ctx)
         if old[q.id] then
           q.draft = old[q.id].draft
         else  -- a new one shows itself, and can be heard
-          b.hidden = nil
+          -- (not over the Tasks window when that shows it already)
+          local ui, w = storage.task_ui and storage.task_ui[index], p.gui.screen.factorio_serf_tasks
+          b.hidden = w and ui and q.task ~= "" and ui.current == from .. "/" .. q.task or nil
           pcall(p.play_sound, { path = "utility/console_message" })
         end
         list[#list + 1] = q
