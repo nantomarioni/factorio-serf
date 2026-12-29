@@ -94,6 +94,15 @@ shown to you, and one click turns it into a task that builds it stage by stage a
 versions. Import a blueprint or a book you hold, or edit a design by hand in the sandbox, where everything is free, stands
 at once and is switched off. The serf builds from it: it picks a design by name, tags, notes and folder (one from Main bus or City blocks only for such a base) and builds it exactly as drawn, before any block of its own. It never changes yours; what it suggests on your request goes into Suggestions, which it leaves alone until you move it. Designs with rails are for you to place.
 
+**Test a design** (the Test button, in the library or while drawing): a copy runs for real on hidden ground, fed through its
+belts, chests and pipes. It shows what comes out per minute, which machines wait and for what, and what has no power
+(`scripts/bench.lua`). The serf does the same with the layouts it draws, before it builds them. Say "show me first", or pick that
+when you start a plan, and it puts the design into Proposals and asks: look at it in the sandbox, change it by hand, and it
+builds what you saved.
+
+**A layout per planet**: `@serf layout main bus` (or starter, independent, city block, none) settles where new factories go and
+where their inputs come from there; `@serf layout` shows it. Not set, the serf asks once when it matters (`jev/layouts.py`).
+
 **Watch it work:** Follow (Ctrl+Shift+L, or the button on its panel) takes the map view along with the serf while your
 character stays where it is; moving the map lets go. Live view is a small window that shows it while you play on. Also
 `/serf follow [name]` and `/serf view [name]`.
@@ -214,6 +223,7 @@ and the lessons Opus wrote.
 | `jev/router.py` | multi-belt router (undergrounds, tiers, kits) |
 | `jev/blueprints.py`, `jev/blueprints/` | built-in, game-tested blocks |
 | `jev/designs.py` | the player's blueprint library, as the planner sees it: choosing, trying out at a spot, a copy outside the save |
+| `jev/layouts.py` | how a base is laid out, one choice per planet |
 | `jev/library.py` | the agent layer: lessons and designs Opus writes, playbooks the project manager writes |
 | `jev/project.py` | projects: the Opus manager that turns a big goal into orders |
 | `jev/progress.py` | how far into the game a world is (probe, milestones, rates) |

@@ -76,6 +76,13 @@ local function never_mind(foot, q)
     tooltip = "Close this without an answer: the serf leaves the rest of that job" }
 end
 
+local function design_button(parent, q)
+  if q.design then
+    parent.add { type = "button", caption = "Look at the design in the sandbox", tags = act("design", { id = q.design }),
+      tooltip = "Opens it there: test it, or change it by hand and save. The serf builds it as you leave it" }
+  end
+end
+
 -- One question: a click on an option answers it.
 local function draw_one(f, q)
   local part = q.parts[1]
@@ -84,6 +91,7 @@ local function draw_one(f, q)
   text.style.top_margin = 4
   text.style.bottom_margin = 4
   place_buttons(f, part.places)
+  design_button(f, q)
   if #part.options > 0 then
     wrapped(f, dim("Choose an answer:"))
     local col = f.add { type = "flow", direction = "vertical" }
@@ -115,6 +123,7 @@ local function draw_many(p, f, q)
   pane.style.width = 480
   pane.style.maximal_height = height
   if q.intro ~= "" then wrapped(pane, q.intro) end
+  design_button(pane, q)
   for i, part in ipairs(q.parts) do
     local box = pane.add { type = "flow", name = "part" .. i, direction = "vertical" }
     box.style.top_margin = 10
@@ -279,6 +288,8 @@ function ask.on_click(e)
       send_all(p, t.id)
     elseif t.serf_ask == "map" then
       util.show_place(p, t)
+    elseif t.serf_ask == "design" then
+      ask.show_design(p, t.id)
     elseif t.serf_ask == "pick" then
       if t.part and b.list[1] then b.list[1].at = t.part end
       pick.start(p, "ask")
@@ -377,7 +388,7 @@ function ask.api_questions(req, ctx)
       if #parts == 1 then for i, o in ipairs(parts[1].options) do choices[i] = o.label end end
       now[p.index] = now[p.index] or {}
       table.insert(now[p.index], { id = tostring(q.id), agent = from, client = ctx.client, title = tostring(q.title or ""),
-        task = tostring(q.task or ""),
+        task = tostring(q.task or ""), design = tonumber(q.design),
         intro = q.parts and tostring(q.intro or ""):sub(1, 1500) or "", parts = parts, picks = picks, typed = {},
         choices = choices, places = parts[1].places })
     end

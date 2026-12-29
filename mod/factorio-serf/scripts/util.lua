@@ -326,4 +326,16 @@ function util.recipe_category(r)
   return r.categories[1] or "crafting"
 end
 
+-- Things that can swap for each other in place (the game's fast-replace), so a ghost may go on top of one.
+local BELTISH = { ["transport-belt"] = true, ["underground-belt"] = true, splitter = true, loader = true,
+  ["loader-1x1"] = true, ["lane-splitter"] = true }
+local PIPEISH = { pipe = true, ["pipe-to-ground"] = true }
+
+function util.same_family(proto, o)
+  local a, b = proto.type, o.type
+  if (BELTISH[a] and BELTISH[b]) or (PIPEISH[a] and PIPEISH[b]) then return true end
+  local g = proto.fast_replaceable_group
+  return g ~= nil and g ~= "" and g == o.prototype.fast_replaceable_group
+end
+
 return util

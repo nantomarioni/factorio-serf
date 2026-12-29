@@ -69,6 +69,10 @@ Numbers worth knowing: 1 offshore pump feeds 20 boilers; 1 boiler (1.8 MW) feeds
 
 Plans must be complete: every step needed to reach the goal, in order. An order that needs several production chains built one after another, each depending on the last (e.g. "automate green science" in a base that has no circuits yet, "get us to oil", "beat the game"), is a project: call start_project rather than one huge plan. For a big order (several separate builds), don't design everything before submitting: submit the first finished part with more=true so the actor starts building it, then design and submit the next part (more=false on the last). more=false only when the plan finishes everything the order asks: a plan that does just part of it (say the research its build needs first) is more=true even if you can't design the rest yet; end your turn and you'll be asked for the next part once this one is done. Each part needs its own steps; put the expect checks where they belong. Prefer reusing what exists (belts, poles, chests). Keep builds compact and away from existing stuff (check the area first). Never hand-feed machines when the order says to automate: build inserters and belts.
 
+Test before you build: a layout you drew yourself (ghosts, rows) with 3 or more machines, or with machines feeding machines, goes through test_layout before you submit it. Fix what it shows (machines starved or without power, an output that backs up, less than what was asked for) and test again, three tests at most; then submit those same steps. Not for a library design or a built-in block on its own, and not for repairs or a few pieces.
+
+Show first: when the order, the player's rules or the agreed plan ask to see it before it's built ("show me first", "dry run", "for approval"), build nothing yet. Work the layout out, test it, save it with propose_design, and end with ask_player: design=its id, what it makes and needs in the question, "Build it" recommended. Name the design and its place in the question in plain words ("design #14, middle at 27,6, facing north"): that's how you find them again. No JSON or steps in it: a player reads it. When they agree, build it with that stamp step and connect it. They may have changed it by hand in the sandbox: it's built the way it is there, so look at its ends again with try_design first.
+
 submit_plan fields: goal (what done looks like, one line), steps, expect (machine-checkable conditions: {{"check":"working","recipe":R,"count":N,"near":[x,y],"radius":r}}, {{"check":"has_item","x":..,"y":..,"item":I,"count":N}} (a chest or machine holds it), {{"check":"powered","near":[x,y],"radius":r}}, {{"check":"belt_carries","x":..,"y":..,"item":I}}, {{"check":"fluid_reaches","x":..,"y":..,"fluid":F}} (the machine there gets F at an inlet; added by itself for every connect with to_fluid), {{"check":"rate","item":I,"per_min":N,"near":[x,y],"radius":r}} (the machines making I there make at least 85% of N a minute, measured over a minute: use it when the order names a rate)), say (short chat line to the player now, optional), done_text (chat line when verified).
 The player sees your plan as a task with subtasks. Name them: put "part": "<a few plain words, e.g. Remove the extra towers>" on the first step of each stretch of work (the steps after it belong to it until the next "part"); one for a small plan, 2-6 for a longer one. In a corrected plan use the same name for work that goes on. An expect entry takes "part" too: the subtask it checks. "Done" must mean it works: when you build or repair something that should run, add checks for what the player wanted from it (farms: {{"check":"working","recipe":"agricultural-tower","count":3,...}}), not only that it's built.
 Chat lines are short and plain, like a player in game chat.
@@ -162,6 +166,24 @@ TOOLS = [
      {"type": "object", "properties": {"design": {"description": "id or name"}, "x": {"type": "number"}, "y": {"type": "number"},
                                        "direction": {"type": "string", "enum": ["north", "east", "south", "west"]}},
       "required": ["design", "x", "y"]}),
+    ("test_layout", "Runs a layout for real on hidden ground before anything is built: a copy that costs nothing, its belts, chests "
+                    "and pipes fed by themselves. Tells what comes out per minute, what each kind of machine does (working, starved "
+                    "of what, output full) and what has no power. It takes a minute or two. steps: the layout as in submit_plan "
+                    "(ghosts, place, block, stamp design, row, bus and tap count; the rest is left out), or design: a library "
+                    "design's id. brings: what a way in carries, by its number, one item per side of the belt, e.g. "
+                    "{\"1\": [\"iron-plate\", \"copper-cable\"]}.",
+     {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object"}, "description": "as in submit_plan, with their real places"},
+                                       "design": {"description": "id or name"}, "brings": {"type": "object"},
+                                       "name": {"type": "string"}, "seconds": {"type": "integer"}}}),
+    ("propose_design", "Show a layout before building it: saves it as a design in the library's Proposals folder, where the player "
+                       "looks at it in the sandbox, tests it and changes it by hand. The same name again replaces it. Then ask_player "
+                       "with design=its id.",
+     {"type": "object", "properties": {"name": {"type": "string"}, "notes": {"type": "string", "description": "what it makes, what the "
+                                                                                 "test measured, what goes in where"},
+                                       "steps": {"type": "array", "items": {"type": "object"}, "description": "as in submit_plan, with their real places"}}, "required": ["name", "steps"]}),
+    ("set_layout", "Record how the base on your planet is laid out, once the player settled it: starter, main bus, independent or city "
+                   "block. It holds for every later order.",
+     {"type": "object", "properties": {"layout": {"type": "string"}}, "required": ["layout"]}),
     ("suggest_design", "Put a factory that stands and works, as it is, into the library's Suggestions folder. Only when the player "
                        "asks for it: they move it to another folder if you should use it. You can't change their designs.",
      {"type": "object", "properties": {"name": {"type": "string"}, "x1": {"type": "number"}, "y1": {"type": "number"},

@@ -27,7 +27,8 @@ from .project import OBVIOUS, Project
 from .fastpaths import FastPaths
 from .game import Game, play_sleep
 from .lint import lint, plan_points
-from .steps import Runner, describe, parse_missing, plan_needs, resolve_refs, step_end
+from .layouts import Layouts
+from .steps import Runner, describe, expand, parse_missing, plan_needs, resolve_refs, step_end
 from .advisor import Advisor, asked, for_chat, for_window
 from .chat_reader import ChatDecision, ChatReader, ChatReaderError
 from .tasks import WORKING_ON, Tasks, title_of
@@ -164,6 +165,8 @@ def short_model(model: str) -> str:
 
 class Actor(FastPaths):
     independent = False  # focused unless a player says otherwise (jev/mode.py)
+    layouts, designs = Layouts(), []  # (each actor gets its own; these are for one made without __init__)
+
     def __init__(self, game: Game, jev: QuickReader, workdir: Path, name: str = "serf", think: bool = True,
                  thinker_effort: str | None = None):
         self.g, self.jev, self.name = game, jev, name
@@ -182,6 +185,7 @@ class Actor(FastPaths):
         self._boxes_sent = None
         self.asked_ping: tuple[float, int] | None = None  # (when, order id): it asked for a ping for that order
         self.runner = Runner(game, self.log)
+        self.layouts = Layouts()
         self.designs: list[dict] = []  # the player's blueprint library (jev/designs.py), as of the last plan
         self.orders: list[Order] = []
         self.current: Order | None = None
@@ -393,6 +397,7 @@ class Actor(FastPaths):
                 text, places = for_chat(page, plan.get("planet") or self.advisor.planet)
                 await self._answered(speaker, chat, text, places)
             notes = ("Each stage is checked in the game before the next one starts",
+                     "It works each one out and tests it there; you look, change what you like by hand, and say go",
                      "It stops there, so you can look at it first", "Write \"build it\" in that chat whenever you want it")
             self._ask_from_chat(speaker, chat, questions.make({"questions": [{
                 "question": f"The plan \"{plan['title']}\" is ready: it's in the Ask window. Shall I build it?",
@@ -462,14 +467,16 @@ class Actor(FastPaths):
                 f"the build can't work without it, tell the player (they can say \"@{self.name} research "
                 f"{st.get('tech') or '...'}\")")
 
+    def planet(self) -> str:
+        return getattr(getattr(self, "g", None), "surface", None) or "nauvis"
+
+    def _standing(self, text: str) -> str | None:
+        """A line that sets how it works from now on (a rule, the base's layout): the reply, or None for anything else."""
+        return rules.command(text) or self.layouts.command(text, self.planet())
+
     async def _settings_command(self, msg: str) -> bool:
         """The owner's "@serf set effort high" / "@serf use sonnet" / "@serf settings": changed at once, no model
         call. False when the line is something else."""
-        r = rules.command(msg)
-        if r:
-            self.log({"kind": "rules", "text": msg, "reply": r})
-            await self.say(r)
-            return True
         text = re.sub(r"@\S+", "", msg).strip().lower()
         if len(text) > 40:
             return False
@@ -510,7 +517,7 @@ class Actor(FastPaths):
 
     def open_questions(self) -> list[dict]:
         """What it waits for an answer to: its orders' questions and the project's, for the box on the screen."""
-        surface = getattr(self.g, "surface", None) or "nauvis"
+        surface = self.planet()
         out = [{**o.question, "task": self.tasks.of(o)["id"], "player": o.speaker, "title": f"#{o.id} {brief(o.text, 90)}"}
                for o in self.orders if o.status == "asking" and o.question]
         pr = self.project
@@ -520,7 +527,8 @@ class Actor(FastPaths):
         return [questions.with_surface(q, surface) for q in out]
 
     # -- the Ask window's: questions while a build is planned, and whether to build it
-    BUILD = ("Build it, one stage at a time", "Build only stage 1", "Not now: keep the plan")
+    BUILD = ("Build it, one stage at a time", "Show me each stage in the sandbox before building it", "Build only stage 1",
+             "Not now: keep the plan")
 
     def _ask_from_chat(self, speaker: str, chat: str, q: dict, build: bool = False) -> None:
         self.chat_asks = [x for x in self.chat_asks if (x["player"], x["chat"]) != (speaker, chat)]
@@ -553,11 +561,12 @@ class Actor(FastPaths):
         self.chat_asks.remove(q)
         self._save_asks()
         self.log({"kind": "answer", "chat": q["chat"], "text": text, "dropped": dropped})
-        if dropped or (q["build"] and text == self.BUILD[2]):
+        if dropped or (q["build"] and text == self.BUILD[3]):
             return  # (the plan stays with its conversation)
         plan = self.advisor.plans.of(speaker, q["chat"]) if getattr(self, "advisor", None) else None
         if q["build"] and plan and text in self.BUILD:
-            await self._answered(speaker, q["chat"], self._build_plan(speaker, plan, only=text == self.BUILD[1]))
+            await self._answered(speaker, q["chat"], self._build_plan(speaker, plan, only=text == self.BUILD[2],
+                                                                            show=text == self.BUILD[1]))
             return
         try:
             chat = (await self.g.call("chat_ask", player=speaker, chat=q["chat"], text=text))["chat"]
@@ -568,7 +577,7 @@ class Actor(FastPaths):
             return
         self._advise(speaker, text, chat)
 
-    def _build_plan(self, speaker: str, plan: dict, only: bool) -> str:
+    def _build_plan(self, speaker: str, plan: dict, only: bool, show: bool = False) -> str:
         """The plan as a task of its own, run by a project manager who keeps to it. Returns what the player is told."""
         if self.project and self.project.active:
             return (f"I'm still on \"{brief(self.project.goal, 80)}\", and I can only run one big task at a time. Stop it in the "
@@ -583,7 +592,7 @@ class Actor(FastPaths):
             return f"I couldn't start it: {r}"
         o.status = "done"  # (its task goes on as the project)
         self.orders.append(o)
-        self.project.plan = {"text": plans.words(plan), "only": only}
+        self.project.plan = {"text": plans.words(plan), "only": only, "show": show}
         self.project.save()
         for page in plans.pages(plans.words(plan), 2400):
             self.tasks._add(self.tasks.of(o), self.name, page)
@@ -1006,7 +1015,13 @@ class Actor(FastPaths):
                 return
             if not (self.share and (named or "@all" in msg.lower())):
                 return
-        if mine and owner and (named or re.search(r"@serf\b", msg, re.I)) and await self._settings_command(msg):
+        called = named or bool(re.search(r"@serf\b", msg, re.I))
+        r = self._standing(msg) if called and mine else None  # (whoever may give it orders: a server's serf has no owner)
+        if r:
+            self.log({"kind": "rules", "text": msg, "reply": r})
+            await self.say(r)
+            return
+        if mine and owner and called and await self._settings_command(msg):
             return
         q = asked(msg, self.name) if getattr(self, "advisor", None) and mine else None
         if q:  # a question for sure: no need to have the line read first, and it works while the serf is away
@@ -1158,7 +1173,7 @@ class Actor(FastPaths):
             t["title"] = title_of(text) or t["title"]
             t["named"] = True
             return
-        r = rules.command(text) if act == "say" else None
+        r = self._standing(text) if act == "say" else None
         if r:
             self.log({"kind": "rules", "text": text, "reply": r})
             self.tasks._add(t, speaker, text)
@@ -1215,7 +1230,7 @@ class Actor(FastPaths):
             if isinstance(sp, (list, tuple)) and len(sp) == 2:
                 o.speaker_at = (float(sp[0]), float(sp[1]))
             o.acked = "now"  # the window shows that it has it
-        r = rules.command(text)
+        r = self._standing(text)
         if r:  # not work: a rule for all work. Its task is done as it comes in, with the answer under it
             o = Order(self.next_id, text, speaker, "plan", [])
             self.next_id += 1
@@ -2115,7 +2130,75 @@ class Actor(FastPaths):
                                   name=str(a["name"]), notes=str(a.get("notes") or ""), tags=[str(t) for t in a.get("tags") or []])
             return f"in the library's Suggestions folder as {r['name']} ({r['n']} pieces); the player decides whether you'll use it"
 
-        return {"designs": designs, "try_design": try_design, "suggest_design": suggest_design, "area": area, "find": find, "recipe": recipe, "free_space": free_space, "me": me, "say": say,
+        async def test_layout(a):
+            from . import designs as dz
+            req = {"agent": self.name, "surface": self.g.surface or "nauvis", "seconds": max(30, min(240, int(a.get("seconds") or 150)))}
+            left = []
+            if a.get("design"):
+                d = dz.pick(await self.library(), a["design"])
+                if not d:
+                    return f"no design {a['design']!r} in the library"
+                req["id"] = d["id"]
+            else:
+                ents, left, wrong = await self._layout_of(a.get("steps") or [])
+                if wrong:
+                    return "not tested: " + "; ".join(wrong[:6])
+                if not ents:
+                    return "nothing in those steps can be tested: it takes ghosts, place, block, stamp design, row, bus and tap steps"
+                req.update(entities=ents, name=str(a.get("name") or "layout")[:60])
+            brings = a.get("brings") if isinstance(a.get("brings"), dict) else {}
+            if brings:
+                req["items"] = {str(k): (v if isinstance(v, list) else [v, v])[:2] for k, v in brings.items()}
+            r = await self.g.call("bench_start", timeout=60, **req)
+            missing, seen, same, t0 = r.get("missing"), -1, 0, time.time()
+            try:
+                while time.time() - t0 < req["seconds"] + 60:
+                    await asyncio.sleep(4)
+                    r = await self.g.call("bench_report", agent=self.name, timeout=30)
+                    same = same + 1 if r.get("seconds") == seen else 0
+                    seen = r.get("seconds")
+                    if not r.get("running") or (r.get("steady") and seen >= 65) or same >= 8:
+                        break
+            finally:
+                r = await self.g.call("bench_report", agent=self.name, done=True, timeout=30)
+            out = dz.test_words({**r, "missing": missing})
+            if same >= 8:
+                out = "The game stood still (nobody is playing), so the test was cut short.\n" + out
+            if left:
+                out += "\nNot part of the test: " + ", ".join(left) + "."
+            return out + ("\nWhat it brought in was taken from the recipes. If a belt carries something else there, test again with brings."
+                          if not brings else "")
+
+        async def propose_design(a):
+            from . import designs as dz
+            req = {"agent": self.name, "surface": self.g.surface or "nauvis", "name": str(a["name"])[:60], "notes": str(a.get("notes") or "")}
+            ents, left, wrong = await self._layout_of(a.get("steps") or [])
+            if wrong or not ents:
+                return "not saved: " + ("; ".join(wrong[:6]) or "nothing in those steps can be drawn")
+            r = await self.g.call("library_propose", entities=ents, timeout=60, **req)
+            # its middle, as a stamp step wants it: the spot where every piece lands where it was drawn
+            x1, y1, x2, y2 = dz.outline(dz.as_pieces(ents))
+            mid = ((x1 + x2) / 2, (y1 + y2) / 2)
+            t = await self.g.call("library_try", id=r["id"], surface=req["surface"], x=mid[0], y=mid[1], timeout=60)
+            ps = list(t.get("pieces") or [])
+            if ps:
+                mid = (mid[0] + min(e["x"] for e in ents) - min(p["x"] for p in ps), mid[1] + min(e["y"] for e in ents) - min(p["y"] for p in ps))
+            bad = list(r.get("missing") or [])
+            return (f"in the library as design #{r['id']} {r['name']} (folder Proposals), {r['n']} pieces. To build it where you drew it: "
+                    f"{{\"do\": \"stamp\", \"design\": {r['id']}, \"x\": {mid[0]:g}, \"y\": {mid[1]:g}}}."
+                    + (f" Couldn't be drawn: {'; '.join(bad[:6])}." if bad else "")
+                    + (f" Not in it: {', '.join(left)}." if left else "") + f" Now ask_player with design={r['id']}.")
+
+        async def set_layout(a):
+            from . import layouts
+            n = layouts.name_of(a.get("layout"))
+            if not n:
+                return "unknown: " + ", ".join(layouts.ALL)
+            planet = self.g.surface or "nauvis"
+            self.layouts.put(planet, n)
+            return f"recorded for {planet}. {layouts.ALL[n][1]}"
+
+        return {"test_layout": test_layout, "propose_design": propose_design, "set_layout": set_layout, "designs": designs, "try_design": try_design, "suggest_design": suggest_design, "area": area, "find": find, "recipe": recipe, "free_space": free_space, "me": me, "say": say,
                 "techs": techs, "production": production, "diagnose": diagnose, "start_project": start_project,
                 "rates": rates, "audit": audit, "pipes": pipes, "map_tags": map_tags, "network": network}
 
@@ -2204,10 +2287,76 @@ class Actor(FastPaths):
                     pass
         have, reach = await self.available(on_belts), await self.runner.reach_now()
         out = lint(plan.get("steps") or [], w, have, recipes, reach)
+        out += await self._detours(plan.get("steps") or [], own, w)
         if own:  # a library design is built as the player drew it: what the checker says of it alone isn't up for change
             asis = set(lint(own, w, have, recipes, reach))
             out = [x for x in out if x not in asis]
         return out
+
+    async def _detours(self, steps: list[dict], own: list[dict], w) -> list[str]:
+        """Belts the plan draws tile by tile with turns nobody needs (library designs are the player's: not looked at)."""
+        from . import designs as dz
+        ents = [e for st in steps if st.get("do") == "ghosts" and not any(st is x for x in own) for e in expand(st.get("entities") or [])]
+        try:
+            return dz.detours(dz.as_pieces(ents), {t for t, u in w.tile.items() if w.ents[u]["n"] not in dz.BELTS}) if ents else []
+        except (KeyError, TypeError, ValueError):
+            return []
+
+    async def _layout_of(self, steps: list[dict]) -> tuple[list[dict], list[str], list[str]]:
+        """What a plan's steps would lay, piece by piece with its place: the pieces, which steps aren't in it, what's wrong."""
+        from . import blueprints as bp
+        from .library import place_design
+        from .rowgen import DIRS as RD, extend_input, row_entities
+        steps = [st for st in steps if isinstance(st, dict) and st.get("do")]
+        steps, own, wrong = await self._stamps_as_ghosts(steps)
+        wrong = [x for x in wrong if "BLOCKED" not in x]  # (what stands there now isn't on the bench)
+        steps = await self._bus_steps_as_ghosts(steps)
+        out: list[dict] = []
+        left: list[str] = []
+        for n, st in enumerate(steps, start=1):
+            d = st.get("do")
+            try:
+                if d == "ghosts":
+                    out += expand(st.get("entities") or [])
+                elif d == "place":
+                    out.append({k: st[k] for k in ("name", "x", "y", "direction", "recipe", "pickup", "drop", "type") if st.get(k) is not None})
+                elif d == "block":
+                    out += bp.stamp_entities(st["name"], float(st["x"]), float(st["y"]), st.get("rotation", 0), st.get("anchor"))
+                elif d == "design":
+                    out += place_design(st.get("name", ""), st["x"], st["y"]) or []
+                elif d == "row" and isinstance(st.get("belt"), (list, tuple)):
+                    t = (int(float(st["belt"][0]) // 1), int(float(st["belt"][1]) // 1))
+                    b = next((e for e in out if "belt" in e["name"] and (int(e["x"] // 1), int(e["y"] // 1)) == t), None)
+                    way = b.get("direction") if b else None
+                    if not way:
+                        e = (await self.world((t[0], t[1]), 6)).at(t[0] + 0.5, t[1] + 0.5) or {}
+                        way = e.get("d")
+                        if way in RD:  # the belt that stands there feeds it: its last tiles come along
+                            out.append({"name": e.get("n") if "belt" in str(e.get("n")) else "transport-belt", "x": t[0] + 0.5, "y": t[1] + 0.5,
+                                        "direction": way})
+                    if way not in RD:
+                        wrong.append(f"step {n} row: no belt at {st['belt'][0]},{st['belt'][1]}")
+                        continue
+                    side = st.get("side") or next(x for x in RD if RD[x][0] * RD[way][0] + RD[x][1] * RD[way][1] == 0)
+                    ents, info = row_entities((t[0] + 0.5, t[1] + 0.5), way, side, st.get("machine", "assembling-machine-1"), st.get("recipe"),
+                                              int(st.get("count", 1)), bool(st.get("second_belt")), st.get("output", "chest"),
+                                              st.get("inserter", "inserter"), int(st.get("offset", 0)))
+                    have = {(int(e["x"] // 1), int(e["y"] // 1)): e for e in out + ents}
+                    out += ents + extend_input((t[0] + 0.5, t[1] + 0.5), way, int(info.get("length", 0)) + int(st.get("offset", 0)),
+                                               lambda x, y: ({"t": q["name"], "d": q.get("direction")} if (q := have.get((int(x // 1), int(y // 1)))) else None))
+                elif d not in ("say", "tag", "wait", "fetch", "craft", "request", "clear", "mine_at", "power", "follow", "move"):
+                    left.append(f"step {n} ({describe(st)})"[:90])
+            except (KeyError, TypeError, ValueError, StopIteration) as e:
+                wrong.append(f"step {n} {d}: {e}")
+        have, clean = set(), []
+        for e in out:  # (steps may lay the same tile twice)
+            k = (e["name"], float(e["x"]), float(e["y"]))
+            if k not in have:
+                have.add(k)
+                clean.append({**e, "x": float(e["x"]), "y": float(e["y"])})
+        fitted, bad = (await self.runner.reach_now()).fit_all(clean)
+        ents = [{**{k: v for k, v in e.items() if k in ("name", "x", "y", "direction", "recipe", "type")}, **(e.get("_set") or {})} for e in fitted]
+        return ents, left, wrong + bad
 
     async def _stamps_as_ghosts(self, steps: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
         """For the plan checker: each library design as the pieces it lays, those alone, and what's wrong with its spot."""
@@ -2353,7 +2502,7 @@ class Actor(FastPaths):
         fut = asyncio.get_running_loop().create_future()
         self._plan_waiters[o.id] = fut
         o.status = "thinking"
-        text = rules.prompt() + (plans.for_order(o.project.plan["text"]) if o.project and getattr(o.project, "plan", None) else "") + ("" if self.independent else mode.PLAN) + text
+        text = rules.prompt() + self.layouts.prompt(self.planet()) + (plans.for_order(o.project.plan["text"]) if o.project and getattr(o.project, "plan", None) else "") + ("" if self.independent else mode.PLAN) + text
         self.thinker.ask(Request("order" if o.plans == 0 else "report", text, o.id, effort=effort))
         if o.plans == 0 and self.prefetch:
             self._prefetching = asyncio.create_task(self._prefetch(o))
@@ -2405,7 +2554,7 @@ class Actor(FastPaths):
             parts.append(self._taught_words())
         if self.designs:
             from .designs import prompt
-            parts.append("\n" + prompt(self.designs, o.text) + "\n")
+            parts.append("\n" + prompt(self.designs, o.text, self.layouts.of(self.planet())) + "\n")
         for st in self.runner.stashes:  # what a hop left behind, and where
             what = ", ".join(f"{n} {i}" for i, n in list(st["items"].items())[:8])
             parts.append(f"You left {st['total']} items ({what}) in chests on {st['surface']} at "
@@ -2415,7 +2564,8 @@ class Actor(FastPaths):
             parts.append(f"Before anything else: {self.runner.boxed_in}.")
         if o.project:
             parts.append(f"This order comes from your own project (goal: {o.project.goal[:200]}). Nobody will answer "
-                         "questions about it: decide yourself. Don't start another project for it.")
+                         "questions about it: decide yourself. Don't start another project for it. (An order that says to show first is the "
+                         "exception: ask_player with the design goes back to the project, which shows it.)")
         return " ".join(parts)
 
     async def _planned(self, o: Order, intro: str) -> bool:

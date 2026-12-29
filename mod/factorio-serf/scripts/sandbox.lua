@@ -94,6 +94,46 @@ local function fill(proxy)
   proxy.destroy()
 end
 
+-- The game leaves drills out of a blueprint where there's nothing to mine, and the floor has nothing: ore is laid over
+-- the whole place first, and taken away again where no drill reaches. Returns what was laid.
+local function ore_for(proto)
+  local cats = proto.resource_categories or {}
+  for _, name in ipairs { "iron-ore", "crude-oil" } do
+    if prototypes.entity[name] and cats[prototypes.entity[name].resource_category] then return name end
+  end
+  for name, x in pairs(prototypes.get_entity_filtered { { filter = "type", type = "resource" } }) do
+    if cats[x.resource_category] then return name end
+  end
+end
+
+local function lay_ore(s, what, x1, y1, x2, y2)
+  local out = {}
+  for x = math.floor(x1), math.ceil(x2) do
+    for y = math.floor(y1), math.ceil(y2) do
+      if s.count_entities_filtered { type = "resource", position = { x + 0.5, y + 0.5 }, radius = 0.3 } == 0 then
+        out[#out + 1] = s.create_entity { name = what, position = { x + 0.5, y + 0.5 }, amount = 1e6 }
+      end
+    end
+  end
+  return out
+end
+
+local function trim_ore(s, laid, ghosts)
+  local keep = {}
+  for _, g in pairs(ghosts) do
+    if g.valid and g.type == "entity-ghost" and g.ghost_type == "mining-drill" then
+      local r = g.ghost_prototype.get_mining_drill_radius() or 1
+      for _, o in pairs(s.find_entities_filtered { type = "resource", area = { { g.position.x - r, g.position.y - r }, { g.position.x + r, g.position.y + r } } }) do
+        keep[o.position.x .. "," .. o.position.y] = true
+      end
+    end
+  end
+  for _, o in pairs(laid) do if o.valid and not keep[o.position.x .. "," .. o.position.y] then o.destroy() end end
+end
+
+-- A patch of ore to draw a mining site on, around x, y.
+function sandbox.patch(s, x, y) return #lay_ore(s, "iron-ore", x - 20, y - 20, x + 19, y + 19) end
+
 -- Ghosts become buildings, marks to remove or upgrade are carried out. Again and again rather than on events: undo,
 -- paste, upgrade planners and other mods all end in one of these three.
 function sandbox.settle(s, area)
@@ -181,8 +221,21 @@ local function put(s, force, str, x, y, dir, on_grid)
     local list = st.get_blueprint_entities() or {}
     local tiles = st.get_blueprint_tiles() or {}
     if not on_grid then st.blueprint_snap_to_grid = nil end  -- in the middle, whatever its grid; keep() puts it back
+    local laid, seen = {}, {}
+    for _, e in pairs(list) do
+      local proto = prototypes.entity[e.name]
+      local what = proto.type == "mining-drill" and ore_for(proto)
+      if what and not seen[what] then
+        seen[what] = true
+        local x1, y1, x2, y2 = box_of(list)
+        local r = math.max(x2 - x1, y2 - y1) / 2 + 4
+        if st.blueprint_absolute_snapping and st.blueprint_snap_to_grid then r = r + math.max(st.blueprint_snap_to_grid.x, st.blueprint_snap_to_grid.y) end
+        for _, o in ipairs(lay_ore(s, what, x - r, y - r, x + r, y + r)) do laid[#laid + 1] = o end
+      end
+    end
     local ghosts = st.build_blueprint { surface = s, force = force, position = { x, y }, direction = dir, build_mode = defines.build_mode.forced,
       skip_fog_of_war = false, raise_built = false }
+    if #laid > 0 then trim_ore(s, laid, ghosts) end
     local function corner(l)
       local a, b = 1e9, 1e9
       for _, e in pairs(l) do if e.valid ~= false then a, b = math.min(a, e.position.x), math.min(b, e.position.y) end end
@@ -305,6 +358,25 @@ function sandbox.offset(p, str)
   end)
 end
 
+---------------------------------------------------------------------- the test bench's ground (scripts/bench.lua)
+function sandbox.test_ground(key, like) return surface(PREFIX .. "test-" .. key .. "-" .. like.name, like) end
+
+function sandbox.look_at(p, s, at, wide)
+  p.force.chart(s, { { at[1] - 128, at[2] - 96 }, { at[1] + 128, at[2] + 96 } })
+  p.set_controller { type = defines.controllers.remote, position = at, surface = s }
+  p.zoom = math.max(0.3, math.min(1.5, 40 / math.max(1, wide)))
+end
+
+-- Clean ground, with this design on it (its machines off; nil: nothing).
+function sandbox.fresh(s, str, force)
+  ready(s, 0, 0)
+  blank(s)
+  if str then
+    put(s, force, str, 0, 0)
+    sandbox.settle(s)
+  end
+end
+
 ---------------------------------------------------------------------- pictures
 -- The design as it looks, for a camera in the library's window: built on a surface nobody visits.
 function sandbox.picture(p, str, info)
@@ -318,6 +390,42 @@ function sandbox.picture(p, str, info)
     sandbox.settle(s, { { -SIZE / 2, y - 70 }, { SIZE / 2, y + 70 } })
     return { surface = s.index, x = 0, y = y }
   end
+end
+
+-- A layout given as { name, x, y, direction, recipe, type, pickup, drop }, as a blueprint string: laid as ghosts and
+-- read back. kinds: each underground's end (jobs.pair_undergrounds). Returns what couldn't be laid too.
+function sandbox.from_entities(list, kinds, force, like, label)
+  local s = surface(PREFIX .. "trial-" .. like.name, like)
+  ready(s, 0, 0)
+  blank(s)
+  local x1, y1 = 1e9, 1e9
+  for _, e in ipairs(list) do x1, y1 = math.min(x1, e.x), math.min(y1, e.y) end
+  local ox, oy = 2 * math.floor(x1 / 2) + 100, 2 * math.floor(y1 / 2) + 100
+  local bad = {}
+  for i, e in ipairs(list) do
+    local item = prototypes.item[e.name or ""]
+    local name = item and item.place_result and item.place_result.name or e.name
+    local at = { x = e.x - ox, y = e.y - oy }
+    local ok, g = pcall(s.create_entity, { name = "entity-ghost", inner_name = name, position = at, direction = util.parse_dir(e.direction),
+      force = force, expires = false, type = kinds[i] })
+    if ok and g then
+      if e.recipe then pcall(function() g.set_recipe(e.recipe) end) end
+      if e.pk then pcall(function()
+        g.pickup_position = { at.x + e.pk[1], at.y + e.pk[2] }
+        g.drop_position = { at.x + e.dp[1], at.y + e.dp[2] }
+      end) end
+    else
+      bad[#bad + 1] = tostring(e.name) .. " at " .. e.x .. "," .. e.y
+    end
+  end
+  local str = sandbox.with_stack(nil, function(st)
+    st.create_blueprint { surface = s, force = force, area = { { -SIZE / 2, -SIZE / 2 }, { SIZE / 2, SIZE / 2 } }, include_entities = true }
+    if not st.is_blueprint_setup() then error("nothing of that layout can stand", 0) end
+    st.label = label or "Layout"
+    return st.export_stack()
+  end)
+  blank(s)
+  return str, bad
 end
 
 -- Where every piece of a design ends up when it's placed around x, y, turned to dir: worked out by placing it on a

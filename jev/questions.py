@@ -22,7 +22,9 @@ SCHEMA = {"type": "object", "properties": {
                             "note": {"type": "string", "description": "what it means or costs, one short line"},
                             "recommended": {"type": "boolean", "description": "true on at most one: it's picked already"}},
                             "required": ["label"]}},
-            "places": _PLACES}, "required": ["short", "question"]}}},
+            "places": _PLACES}, "required": ["short", "question"]}},
+    "design": {"type": "integer", "description": "a library design's id, when the question is about it: they get a button that opens it "
+                                                    "in their sandbox"}},
     "required": ["questions"]}
 
 HOW = ("They get a box on the screen with all your questions, a click per answer, a field for their own words, and the "
@@ -61,7 +63,8 @@ def make(args: dict) -> dict | None:
     intro = str(args.get("intro") or "").strip()[:800]
     return {"text": words(intro, parts), "intro": intro, "parts": parts,
             "choices": [o["label"] for o in parts[0]["options"]] if len(parts) == 1 else [],
-            "places": [p for x in parts for p in x["places"]][:12]}
+            "places": [p for x in parts for p in x["places"]][:12],
+            **({"design": int(args["design"])} if str(args.get("design") or "").isdigit() else {})}
 
 
 def words(intro: str, parts: list[dict]) -> str:

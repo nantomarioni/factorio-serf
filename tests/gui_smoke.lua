@@ -291,6 +291,7 @@ run("blueprint library: folders, tags, names, versions, search", function()
     if s == "bad" then error("that isn't a blueprint the game can read", 0) end
     return { label = "4 to 4", note = "#Bus #balancer Use when lanes are uneven", n = #s, by_name = { pipe = #s }, w = 1, h = 1, tiles = 0 }
   end }
+  package.loaded["scripts.benchview"] = {}
   local library = require("scripts.library")
   local a = library.add("one", nil, "Main bus/Balancers/ 4 lanes", "otterplex")
   local b = library.add("two", nil, "Main bus / Balancers / 4 lanes", "otterplex")
@@ -301,6 +302,22 @@ run("blueprint library: folders, tags, names, versions, search", function()
   assert(table.concat(storage.library.folders, "|"):find("Main bus / Balancers|", 1, true), "the folder between is missing")
   assert(not pcall(library.add, "bad", "x", nil, "otterplex") and #library.find("All", "") == 3, "a broken one went in")
   package.loaded["scripts.util"], package.loaded["scripts.library"] = util_was, nil
+end)
+
+run("test window: what a test found, in lines", function()
+  local bench_was = package.loaded["scripts.benchview"]
+  package.loaded["scripts.benchview"], package.loaded["scripts.bench"] = nil, {}
+  local protos = prototypes
+  prototypes = { item = {}, fluid = {}, recipe = {}, entity = {} }
+  local lines = require("scripts.benchview").lines
+  assert(#lines({}) == 1, "nothing has run yet")
+  local t = table.concat(lines({ seconds = 60, running = true, steady = true, gives = { { name = "gear", per_min = 90, most = 180 } },
+    brings = {}, machines = { { name = "gear", count = 2, percent = { working = 40, item_ingredient_shortage = 60 }, waits_for = "plate" } },
+    dead = { { what = "inserter without power", count = 1, x = 1, y = 2 } }, notes = {} }), "\n")
+  assert(t:find("90/min of 180 possible", 1, true) and t:find("40% working, 60% item ingredient shortage", 1, true), t)
+  assert(t:find("1 inserter without power", 1, true), t)
+  prototypes = protos
+  package.loaded["scripts.benchview"], package.loaded["scripts.bench"] = bench_was, nil
 end)
 
 run("question box: opens, keeps what's typed, answers, and goes", function()

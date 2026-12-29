@@ -1804,6 +1804,7 @@ def _fake_actor(owner="otterplex", name="otterplex-serf", share=False):
 
     class Fake:
         _settings_command = Actor._settings_command
+        _standing, planet, layouts = Actor._standing, Actor.planet, Actor.layouts
         set_mode = Actor.set_mode
         independent, mode_path, orders = False, None, []
 
@@ -2916,7 +2917,7 @@ def test_plans():
         q = a.open_questions()[0]
         shown = a.g.calls[-1]
         a.thinker = SimpleNamespace(stats=None)
-        await a.answered("nico", a.BUILD[1], q["id"])
+        await a.answered("nico", a.BUILD[2], q["id"])
         await asyncio.sleep(0)
         pr = a.project
         check("plans: ready: shown, asked, and built as a task that has the plan", shown[0] == "chat_reply" and "Stage 1: Packs" in
@@ -3026,6 +3027,97 @@ def test_library_backup():
             dz.lib_dir = was
     check("library: copied outside the save, only what changed, and kept when it's gone", n == [1, 0, 1, 0] and have["1"]["string"]
           == "S9", (n, have))
+
+
+def test_layout_checks():
+    from jev import designs as dz
+    b = lambda x, y, d: {"name": "transport-belt", "x": x + 0.5, "y": y + 0.5, "direction": d}  # noqa: E731
+    # east, up and over and down again for no reason
+    path = [(0, 5, "east"), (1, 5, "north"), (1, 4, "north"), (1, 3, "east"), (2, 3, "east"), (3, 3, "south"), (3, 4, "south"),
+            (3, 5, "east"), (4, 5, "east")]
+    ents = [b(*q) for q in path]
+    d = dz.detours(dz.as_pieces(ents))
+    check("belts: a needless bump is named with the way that would do", len(d) == 1 and "5 tiles and 0 turns would do" in d[0], d)
+    check("belts: going round something is fine", dz.detours(dz.as_pieces(ents), {(2, 5)}) == [])
+    arm = {"name": "inserter", "x": 2.5, "y": 4.5, "direction": "north"}  # takes from the bump's top
+    check("belts: a bump something uses is fine", dz.detours(dz.as_pieces(ents + [arm])) == [], dz.detours(dz.as_pieces(ents + [arm])))
+    check("belts: an elbow is fine", dz.detours(dz.as_pieces([b(x, 0, "east") for x in range(5)] + [b(5, y, "south") for y in range(5)])) == [])
+    r = {"seconds": 70, "steady": True, "shift": [100, 200], "missing": {}, "ins": [{"n": 1, "x": 0.5, "y": 0.5, "running": "east",
+         "items": ["iron-plate", "iron-plate"], "wants": ["iron-plate"]}], "fluids": {}, "gives": [{"name": "iron-gear-wheel", "per_min": 90, "most": 180}],
+         "brings": [{"name": "iron-plate", "per_min": 180}], "machines": [{"name": "iron-gear-wheel", "count": 2, "percent": {"working": 50, "no_power": 50}}],
+         "dead": [{"what": "fast-inserter without power", "count": 1, "x": 3.5, "y": 1.5}], "notes": {}}
+    w = dz.test_words(r)
+    check("test: its result in words, at real places", "[100.5,200.5]" in w and "90/min (its machines could do 180)" in w and
+          "PROBLEM: 1 fast-inserter without power, e.g. at [103.5,201.5]" in w and "no power 50%" in w, w)
+
+
+def test_base_layouts():
+    from jev import designs as dz, plans, questions
+    from jev.layouts import ALL, Layouts, fits
+    with tempfile.TemporaryDirectory() as t:
+        l = Layouts(Path(t) / "layouts.json")
+        check("layout: not set: ask once, only for a new factory", "ask once" in l.prompt("gleba"))
+        r = l.command("@serf layout main bus", "gleba")
+        check("layout: set by the player, for that planet", "main bus" in r and l.of("gleba") == "main bus" and l.of("nauvis") is None, r)
+        check("layout: other ways to say it", l.command("set the layout to city blocks", "nauvis") and l.of("nauvis") == "city block")
+        check("layout: an order isn't one", l.command("layout a new farm", "gleba") is None and l.command("build a layout", "gleba") is None
+              and l.command("layout the gear factory over there", "gleba") is None)
+        check("layout: shown", "main bus" in l.command("layout?", "gleba"), l.command("layout?", "gleba"))
+        k = Layouts(Path(t) / "layouts.json")
+        k.load()
+        check("layout: kept", k.by == {"gleba": "main bus", "nauvis": "city block"} and ALL["main bus"][0] in k.prompt("gleba"))
+        l.command("layout none", "gleba")
+        check("layout: taken back", l.of("gleba") is None)
+    check("layout: its folder of designs", fits("Main bus / Branches", "main bus") and not fits("City blocks", "main bus") and
+          fits("Generic", "city block") and fits("City blocks", None))
+    d = {"id": 1, "name": "Tile", "folder": "City blocks", "tags": [], "w": 1, "h": 1, "n": 1, "by_name": {"pipe": 1}}
+    check("layout: only fitting designs are offered", dz.prompt([d], "tile", "main bus") == "" and "Tile" in dz.prompt([d], "tile", "city block"))
+    check("proposals aren't picked from", dz.prompt([{**d, "proposal": True}], "tile") == "" and dz.pick([{**d, "proposal": True}], 1))
+    check("plans: show each stage first", "WANTS TO SEE" in plans.for_project("p", "nico", False, True) and "WANTS TO SEE" not in
+          plans.for_project("p", "nico", False))
+    q = questions.make({"design": 12, "questions": [{"question": "Build it?", "options": [{"label": "Build it"}]}]})
+    check("questions: about a design", q["design"] == 12 and "design" not in questions.make({"questions": [{"question": "x"}]}), q)
+
+
+def test_standing_lines_in_chat():
+    """A rule or the base's layout, said in the game's chat: no model call, on a server's serf (no owner) too."""
+    from types import SimpleNamespace
+    from jev.actor import Actor
+    from jev.layouts import Layouts
+
+    def go(owner, speaker, share=False):
+        a, said = Actor.__new__(Actor), []
+
+        async def say(t):
+            said.append(t)
+        a.name, a.share, a.heard, a._told_not_mine, a.log, a.say = "serf", share, [], set(), lambda d: None, say
+        a.g, a.layouts = SimpleNamespace(you=owner, surface="gleba", away=True), Layouts()
+        asyncio.run(a._on_chat({"player": speaker, "message": "@serf layout main bus"}))
+        return a.layouts.of("gleba"), said
+    check("chat: the layout is set on a server's serf", go(None, "nico")[0] == "main bus", go(None, "nico"))
+    check("chat: and by its owner", go("nico", "nico")[0] == "main bus")
+    check("chat: not by another player", go("nico", "ana")[0] is None and go("nico", "ana", True)[0] is None)
+
+
+def test_layout_of_steps():
+    from types import SimpleNamespace
+    from jev.actor import Actor
+    a = Actor.__new__(Actor)
+    a.recipes = {}
+    from jev import reach
+
+    async def reach_now():
+        return reach.Reach()
+    a.runner = SimpleNamespace(reach_now=reach_now)
+    belt = [{"line": "transport-belt", "from": [0.5, 0.5], "to": [11.5, 0.5], "direction": "east"}]
+    ents, left, wrong = asyncio.run(a._layout_of([
+        {"do": "ghosts", "entities": belt}, {"do": "row", "belt": [0.5, 0.5], "machine": "assembling-machine-2", "recipe": "iron-gear-wheel", "count": 2,
+                                             "side": "south"},
+        {"do": "connect", "item": "pipe", "from": [1, 1], "to": [5, 5]}, {"do": "say", "text": "x"}]))
+    n = [e["name"] for e in ents]
+    check("layout of steps: belts, a row along them, and what isn't in it", n.count("assembling-machine-2") == 2 and n.count("transport-belt") >= 12
+          and len(left) == 1 and "connect" not in n and not wrong, (n, left, wrong))
+    check("layout of steps: no tile twice", len({(e["x"], e["y"]) for e in ents}) == len(ents))
 
 
 if __name__ == "__main__":

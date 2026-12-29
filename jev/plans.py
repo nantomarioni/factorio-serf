@@ -60,7 +60,7 @@ def pages(text: str, most: int) -> list[str]:
     return out
 
 
-def for_project(plan: str, speaker: str, only: bool) -> str:
+def for_project(plan: str, speaker: str, only: bool, show: bool = False) -> str:
     """For the project manager."""
     return (f"\nTHE AGREED PLAN. {speaker} worked this out before anything was built, and it settles what is built, where "
             "every input comes from and where everything goes. It goes before your own ideas above.\n"
@@ -71,6 +71,11 @@ def for_project(plan: str, speaker: str, only: bool) -> str:
             "and don't count it as a problem.\n"
             f"- When something can't be built as planned, ask {speaker} with ask_player, with the ways out as options. "
             "Don't pick another design yourself. How belts run inside the planned place is up to you.\n"
+            + (f"- {speaker} WANTS TO SEE EACH STAGE BEFORE IT'S BUILT. For a stage that builds machines, first give the order "
+               "\"Show first, don't build: <the stage>\": the serf works the layout out, tests it in its sandbox and tells you the "
+               f"proposal's design id and place. Then ask {speaker} with ask_player and design=that id: \"Build it\" (recommended) or what "
+               "to change. Only after a yes order \"Build library design #<id> with its middle at x,y, facing <direction>, and connect "
+               "it\". They may have changed it by hand in the sandbox: it's built as it is there.\n" if show else "")
             + ("- Build ONLY STAGE 1. When its check holds, finish with done=true and say that the next stages wait.\n" if only
                else "") + "\n" + plan + "\n")
 

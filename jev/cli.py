@@ -78,6 +78,8 @@ async def play(a) -> None:
         actor.mode_path = keep / "mode.json"
         actor.asks_path = keep / "asks.json"
         actor.load_asks()
+        actor.layouts.path = keep / "layouts.json"
+        actor.layouts.load()
         if actor.advisor:
             actor.advisor.plans.path = keep / "plans.json"
             actor.advisor.plans.load()

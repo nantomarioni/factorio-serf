@@ -71,6 +71,7 @@ async def fetch(g) -> list[dict]:
 def find(ds: list[dict], search: str = "", folder: str = "") -> list[dict]:
     f = folder.strip().lower()
     hits = [d for d in ds if not f or d["folder"].lower() == f or d["folder"].lower().startswith(f + " / ")]
+    hits = [d for d in hits if not d.get("proposal") or f]
     if search.strip():
         hits = sorted((d for d in hits if score(d, search)), key=lambda d: -score(d, search))
     return hits
@@ -90,8 +91,10 @@ def of_step(ds: list[dict], s: dict) -> dict | None:
     return pick(ds, s.get("design") or s.get("name")) if s.get("do") == "stamp" and not s.get("string") else None
 
 
-def prompt(ds: list[dict], about: str) -> str:
+def prompt(ds: list[dict], about: str, layout: str | None = None) -> str:
     """For the order message: every design in a small library, the likeliest of a big one."""
+    from .layouts import fits
+    ds = [d for d in ds if not d.get("proposal") and fits(d["folder"], layout)]
     if not ds:
         return ""
     show = ds
@@ -233,6 +236,12 @@ def try_words(t: dict) -> str:
         out.append(f"{int(t['n']) - len(ps)} of its pieces couldn't be tried out (an offshore pump needs a shore).")
     if t.get("standing"):
         out.append(f"{t['standing']} of its pieces stand there already.")
+    if t.get("planned"):
+        out.append(f"{t['planned']} more are planned there (ghosts of it): the same stamp step builds them.")
+    swaps = list(t.get("replaces") or [])
+    if swaps:
+        out.append("REPLACES what stands there (the stamp step swaps it by itself, don't pick anything up first; make sure that line still runs where it should): " + "; ".join(
+            f"{b['by']} at {b['x']:g},{b['y']:g} becomes {b['name']}" for b in swaps[:12]) + (f"; {len(swaps) - 12} more" if len(swaps) > 12 else "") + ".")
     out.append(("BLOCKED there, so it can't be built at this spot: " + "; ".join(
         f"{b['name']} at {b['x']:g},{b['y']:g} by {b['by']}" for b in bad[:8]) + (f"; {len(bad) - 8} more" if len(bad) > 8 else "") + ".")
         if bad else "The spot is clear (trees and rocks are cleared while building).")
@@ -265,3 +274,137 @@ async def backup(g, ds: list[dict]) -> int:
         tmp.write_text(json.dumps(have, indent=1))
         tmp.replace(p)
     return n
+
+
+def outline(pieces: list[dict]) -> tuple[float, float, float, float]:
+    half = [((p.get("size") or ((3, 3) if p.get("recipe") else (1, 1)))) for p in pieces]
+    return (min(p["x"] - s[0] / 2 for p, s in zip(pieces, half)), min(p["y"] - s[1] / 2 for p, s in zip(pieces, half)),
+            max(p["x"] + s[0] / 2 for p, s in zip(pieces, half)), max(p["y"] + s[1] / 2 for p, s in zip(pieces, half)))
+
+
+# ---------------------------------------------------------------------------- what a test found (scripts/bench.lua)
+def test_words(r: dict) -> str:
+    dx, dy = (r.get("shift") or [0, 0])[:2]
+    at = lambda q: f"[{q['x'] + dx:g},{q['y'] + dy:g}]"  # noqa: E731
+    lst = lambda v: v if isinstance(v, list) else []  # noqa: E731  (an empty table comes as {})
+    out = [f"Tested {r.get('seconds', 0)} s" + ("" if r.get("steady") else " (not steady yet: rates may still change)") + "."]
+    if lst(r.get("missing")):
+        out.append("Couldn't be placed, so not in the test: " + "; ".join(lst(r["missing"])[:8]) + ".")
+    for i in lst(r.get("ins")):
+        items = lst(i.get("items"))
+        what = "/".join(str(x or "nothing") for x in (items if i.get("chest") or len(set(map(str, items))) > 1 else items[:1]))
+        out.append(f"In {i['n']} ({'chest' if i.get('chest') else 'belt running ' + str(i.get('running'))} at {at(i)}) brought {what}"
+                   + (" (a guess: nothing along it says what it carries)" if i.get("guess") else "") + ".")
+    for f in lst(r.get("fluids")):
+        if f.get("way") == "in":
+            out.append(f"{f['fluid']} came in at {at(f)}" + ("" if f.get("connected") else ", straight into the machine: no pipe joins it") + ".")
+    gives = [f"{g['name']} {g['per_min']:g}/min" + (f" (its machines could do {g['most']:g})" if g.get("most") else "") for g in lst(r.get("gives"))]
+    out.append("Came out: " + (", ".join(gives) or "nothing") + ".")
+    out.append("Went in: " + (", ".join(f"{g['name']} {g['per_min']:g}/min" for g in lst(r.get("brings"))) or "nothing") + ".")
+    for m in lst(r.get("machines"))[:12]:
+        pc = m.get("percent") or {}
+        rest = sorted(((v, k) for k, v in pc.items() if k != "working" and v > 5), reverse=True)[:2]
+        out.append(f"{m['name']}, {m['count']} machines: working {pc.get('working', 0)}%" + "".join(f", {k.replace('_', ' ')} {v}%" for v, k in rest)
+                   + (f", short of {m['waits_for']}" if m.get("waits_for") and any("shortage" in k for _, k in rest) else "") + ".")
+    for d in lst(r.get("dead")):
+        out.append(f"PROBLEM: {d['count']} {d['what']}, e.g. at {at(d)}.")
+    out += [f"Note: {n}." for n in lst(r.get("notes"))]
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------- belts that go a long way round
+def detours(pieces: list[dict], taken: set[tuple[int, int]] | None = None) -> list[str]:
+    """Stretches of belt with needless turns or tiles: between two spots where something uses the belt (an inserter, a
+    side-load, a splitter, an end), a clearly straighter way over free ground was open. Only lines without undergrounds
+    are looked at. pieces: as `ends` takes them (dir 0/4/8/12); taken: tiles something else stands on."""
+    import heapq
+    belts = {_tiles(p)[0]: p for p in pieces if kind(p["name"]) == "transport-belt"}
+    full = set(taken or ())
+    for p in pieces:
+        w, h = (3, 3) if p.get("recipe") else p.get("size") or (1, 1)
+        for i in range(int(w)):
+            for j in range(int(h)):
+                full.add((int((p["x"] - w / 2 + i + 0.01) // 1), int((p["y"] - h / 2 + j + 0.01) // 1)))
+        if kind(p["name"]) == "splitter":
+            full.update(_tiles(p))
+    used = {(int(p[k][0] // 1), int(p[k][1] // 1)) for p in pieces for k in ("pick", "drop") if p.get(k)}
+    before: dict[tuple, list] = {}
+    for t, p in belts.items():
+        v = VEC.get(p["dir"])
+        if v:
+            before.setdefault((t[0] + v[0], t[1] + v[1]), []).append(t)
+    for p in pieces:  # what isn't a plain belt but runs into one
+        if kind(p["name"]) in ("splitter", "underground-belt"):
+            v = VEC.get(p["dir"], (0, 0))
+            for t in _tiles(p):
+                used.add((t[0] + v[0], t[1] + v[1]))
+
+    def ahead(t):
+        v = VEC.get(belts[t]["dir"], (0, 0))
+        n = (t[0] + v[0], t[1] + v[1])
+        return n if n in belts and (belts[n]["dir"] - belts[t]["dir"]) % 16 != 8 else None
+
+    def stop(t):
+        return t in used or len(before.get(t, [])) != 1 or ahead(t) is None
+
+    out = []
+    for s in belts:
+        if not stop(s) or ahead(s) is None:
+            continue
+        path = [s]
+        while (n := ahead(path[-1])) and n not in path:
+            path.append(n)
+            if stop(n):
+                break
+        if len(path) < 5:
+            continue
+        a, z = path[0], path[-1]
+        turns = sum(1 for p, q in zip(path, path[1:]) if belts[p]["dir"] != belts[q]["dir"])
+        if turns < 2:
+            continue
+        free = lambda t: t not in full or t in path  # noqa: E731, B023
+        x1, x2 = min(p[0] for p in path) - 1, max(p[0] for p in path) + 1
+        y1, y2 = min(p[1] for p in path) - 1, max(p[1] for p in path) + 1
+        goal, d0 = belts[z]["dir"], belts[a]["dir"]
+        heap, best, done = [(0, 0, 0, a, d0)], None, set()
+        while heap:
+            c, k, n, t, d = heapq.heappop(heap)
+            if (t, d) in done:
+                continue
+            done.add((t, d))
+            if t == z and d == goal:
+                best = (k, n)
+                break
+            v = VEC[d]
+            q = (t[0] + v[0], t[1] + v[1])
+            if not (x1 <= q[0] <= x2 and y1 <= q[1] <= y2) or not free(q):
+                continue
+            for e in VEC:
+                if (e - d) % 16 != 8:
+                    heapq.heappush(heap, (c + 1 + 3 * (e != d), k + (e != d), n + 1, q, e))
+        if best and (turns - best[0] >= 2 or len(path) - 1 - best[1] >= 6):
+            out.append(f"the belt from [{a[0] + 0.5:g},{a[1] + 0.5:g}] to [{z[0] + 0.5:g},{z[1] + 0.5:g}] takes {len(path)} tiles and {turns} turns "
+                       f"where {best[1] + 1} tiles and {best[0]} turn{'' if best[0] == 1 else 's'} would do: lay it straighter")
+    return out
+
+
+def as_pieces(ents: list[dict]) -> list[dict]:
+    """A ghosts step's entries the way `ends` and `detours` take them."""
+    back = {v: k for k, v in SIDE.items()}
+    out = []
+    for e in ents:
+        p = {"name": e["name"], "x": float(e["x"]), "y": float(e["y"]), "dir": back.get(e.get("direction") or "north", 0)}
+        if e.get("recipe"):
+            p["recipe"] = e["recipe"]
+        if e.get("type"):
+            p["io"] = e["type"]
+        if "inserter" in e["name"]:
+            v = VEC[p["dir"]]
+            far = 2 if e["name"].startswith("long") else 1
+            p["pick"] = e.get("pickup") or [p["x"] + v[0] * far, p["y"] + v[1] * far]
+            p["drop"] = e.get("drop") or [p["x"] - v[0] * far, p["y"] - v[1] * far]
+        else:
+            from .lint import size_of
+            p["size"] = size_of(e["name"], e.get("direction"))
+        out.append(p)
+    return out

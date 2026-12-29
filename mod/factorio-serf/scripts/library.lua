@@ -4,12 +4,14 @@
 -- by_name, versions = { string, ... }, at } } }. A folder's path has " / " between its parts, like nested books.
 local panel = require("scripts.panel")
 local sandbox = require("scripts.sandbox")
+local benchview = require("scripts.benchview")
 local util = require("scripts.util")
 
 local library = {}
 -- (A child element can't be called name, tags, text and so on: the element's own fields go first.)
 local NAME, BAR = "factorio_serf_library", "factorio_serf_drawing"
 local ALL, BIN, IDEAS = "All", "Deleted", "Suggestions"  -- (IDEAS: the serf's own, which it only uses once a player has moved them)
+local SHOWN = "Proposals"  -- what it wants to build, for the player to look at, change by hand and approve
 local KEEP = 10  -- versions of a design
 
 local function lib()
@@ -225,7 +227,7 @@ function library.api_list()
   for _, d in pairs(lib().list) do
     if not d.deleted and d.folder ~= IDEAS and d.folder:sub(1, #IDEAS + 3) ~= IDEAS .. " / " then
       out[#out + 1] = { id = d.id, name = d.name, folder = d.folder, tags = d.tags, notes = d.notes, w = d.w, h = d.h, n = d.n,
-        by_name = d.by_name, version = d.at, tick = d.tick }
+        by_name = d.by_name, version = d.at, tick = d.tick, proposal = d.folder == SHOWN or nil }
     end
   end
   table.sort(out, function(a, b) return a.id < b.id end)
@@ -246,19 +248,27 @@ function library.api_try(req)
   if not s then error("no planet " .. tostring(req.surface)) end
   local dir = util.parse_dir(req.direction)
   local list = sandbox.trial(library.current(d), f, s, req.x, req.y, dir)
-  local blocked, standing, locked = {}, 0, {}
+  local blocked, replaces, standing, planned, locked = {}, {}, 0, 0, {}
   for _, e in ipairs(list) do
+    if not s.is_chunk_generated { math.floor(e.x / 32), math.floor(e.y / 32) } then error("nobody has seen the ground there yet", 0) end
     local at = { e.x, e.y }
     local here = s.find_entities_filtered { name = e.name, position = at, radius = 0.2, force = f }[1]
+    local ghost = not here and s.find_entities_filtered { ghost_name = e.name, position = at, radius = 0.2, force = f }[1]
     if here and (here.direction == e.dir or not here.supports_direction) then
       standing = standing + 1
+    elseif ghost and (ghost.direction == e.dir or not ghost.supports_direction) then
+      planned = planned + 1
     elseif not s.can_place_entity { name = e.name, position = at, direction = e.dir, force = f,
-        build_check_type = defines.build_check_type.blueprint_ghost, forced = true } then
-      local what = {}
+        build_check_type = defines.build_check_type.blueprint_ghost, forced = true }
+        or (e.type == "mining-drill" and not util.drill_has_ore(s, prototypes.entity[e.name], at)) then
+      local what, swaps = {}, true  -- (a splitter goes into a belt that stands: the game swaps them)
       for _, x in pairs(s.find_entities_filtered { area = { { e.box[1], e.box[2] }, { e.box[3], e.box[4] } }, limit = 3 }) do
-        if x.type ~= "character" then what[#what + 1] = x.name end
+        swaps = swaps and x.force == f and x.type ~= "entity-ghost" and util.same_family(prototypes.entity[e.name], x)
+        if x.type ~= "character" then what[#what + 1] = x.type == "entity-ghost" and "a planned " .. x.ghost_name or x.name end
       end
-      blocked[#blocked + 1] = { name = e.name, x = e.x, y = e.y, by = #what > 0 and table.concat(what, ", ") or s.get_tile(e.x, e.y).name }
+      if e.type == "mining-drill" and #what == 0 then what[1] = "no ore under it" end
+      local into = swaps and #what > 0 and replaces or blocked
+      into[#into + 1] = { name = e.name, x = e.x, y = e.y, by = #what > 0 and table.concat(what, ", ") or s.get_tile(e.x, e.y).name }
     end
     for _, r in pairs { e.recipe or false, e.name } do
       if r and f.recipes[r] and not f.recipes[r].enabled then locked[r] = true end
@@ -268,7 +278,7 @@ function library.api_try(req)
   local names = {}
   for r in pairs(locked) do names[#names + 1] = r end
   table.sort(names)
-  return { id = d.id, name = d.name, n = d.n, pieces = list, blocked = blocked, standing = standing, locked = names }
+  return { id = d.id, name = d.name, n = d.n, pieces = list, blocked = blocked, replaces = replaces, standing = standing, planned = planned, locked = names }
 end
 
 -- What a robot would still put in (modules), around a spot: the serf does it by hand.
@@ -304,6 +314,17 @@ function library.api_suggest(req)
   game.print("[serf] " .. tostring(req.agent) .. " suggests a design: " .. plain(d.name) .. ". It's in Suggestions (Ctrl+Shift+B); move it to another "
     .. "folder if serf should use it.")
   return { id = d.id, name = d.name, n = d.n }
+end
+
+-- What it wants to build, before it builds it. The same name again is a new version of that proposal.
+function library.api_propose(req, str)
+  local d = same_name(req.name, SHOWN)
+  if d then new_version(d, str) else d = library.add(str, req.name, SHOWN, req.agent) end
+  d.tags, d.notes, d.shown = {}, trim(req.notes):sub(1, 2000), d.at
+  local old = library.find(SHOWN)
+  table.sort(old, function(a, b) return a.tick < b.tick end)
+  for i = 1, #old - 20 do old[i].deleted = true end
+  return { id = d.id, name = d.name, n = d.n, w = d.w, h = d.h, version = d.at }
 end
 
 ---------------------------------------------------------------------- the window
@@ -344,7 +365,7 @@ local function draw_folders(f, ui)
   for _, x in ipairs(names) do
     local depth, last = select(2, x:gsub(" / ", "")), x:match("([^/]+)$")
     local b = button(box, string.rep("    ", depth) .. trim(last) .. "  (" .. #library.find(x) .. ")", "folder", nil, { folder = x })
-    b.style = "list_box_item"
+    b.style = "intobox_item"
     b.style.horizontally_stretchable = true
     b.toggled = x == ui.folder
   end
@@ -362,7 +383,7 @@ local function draw_list(f, ui)
   for _, d in ipairs(found) do
     local b = button(box, plain(d.name) .. "   [color=0.6,0.6,0.6]" .. d.w .. "x" .. d.h .. "[/color]", "pick",
       plain(d.folder .. (#d.tags > 0 and "\n#" .. table.concat(d.tags, " #") or "")), { id = d.id })
-    b.style = "list_box_item"
+    b.style = "intobox_item"
     b.style.horizontally_stretchable = true
     b.toggled = d.id == ui.sel
   end
@@ -423,6 +444,7 @@ local function draw_design(p, f, ui)
   end
   button(row, "Save details", "details", "The name, folder, tags and notes above")
   button(row, "Edit", "edit", "Change it by hand in the sandbox")
+  button(row, "Test", "test", "Runs a copy of it for real and measures what comes out")
   button(row, "Copy to mine", "hold", "Puts a copy in your hand: use it, or put it in your own library")
   button(row, "Delete", "delete", "Goes to the Deleted folder")
   for _, b in pairs(row.children) do b.style.minimal_width = 60 end
@@ -514,10 +536,12 @@ local function draw_bar(p)
   row.add { type = "label", caption = "Item" }
   row.add { type = "choose-elem-button", name = "item", elem_type = "item", tooltip = "Pick anything to place; it's free here",
     elem_filters = { { filter = "place-result" } }, tags = { serf_lib = "item" } }
+  button(row, "Ore", "ore", "Puts a patch of iron ore in the middle of your view, to place drills on. It isn't saved")
   if d then button(row, "Save", "save", "Replaces the design; the version before it is kept") end
   local n = row.add { type = "textfield", name = "new_name", text = d and d.name or "", tooltip = "The new design's name" }
   n.style.width = 160
   button(row, "Save as new", "save_new", "Saves it as another design")
+  button(row, "Test", "test_drawing", "Runs a copy of what stands here for real and measures what comes out")
   button(row, "Start over", "reset", d and "Back to the saved design" or "Empty the sandbox")
   button(row, "Leave", "leave", "Back to your game. What's here stays until you edit something else")
   local l = f.add { type = "label", caption = "[color=0.7,0.7,0.7]Everything is free and stands at once. Machines are off here: nothing runs.[/color]" }
@@ -647,11 +671,36 @@ function ACTS.version(p, ui, t)
   measure(d)
   draw(p)
 end
+function ACTS.ore(p) if sandbox.inside(p) then sandbox.patch(p.surface, math.floor(p.position.x), math.floor(p.position.y)) end end
 function ACTS.save(p) save(p) end
 function ACTS.save_new(p) save(p, true, p.gui.screen[BAR].row.new_name.text) end
 function ACTS.reset(p, ui)
   local d = ui.editing and ui.editing.id and lib().list[ui.editing.id]
   start(p, d)
+end
+function ACTS.test(p, ui)
+  local d = lib().list[ui.sel]
+  benchview.open(p, library.current(d), d.name, "library")
+  close(p)
+end
+function ACTS.test_drawing(p, ui)
+  local d = ui.editing and ui.editing.id and lib().list[ui.editing.id]
+  benchview.open(p, sandbox.keep(p), d and d.name or "your drawing", "sandbox")
+  library.update(p)
+end
+benchview.back = function(p, from)
+  if from == "sandbox" and ui_of(p).editing then return back(p) end
+  p.exit_remote_view()
+  open(p)
+end
+-- From a question's box: what the serf wants to build, open in the sandbox.
+function library.show(p, id)
+  safely(p, function()
+    local d = lib().list[id]
+    if not d or d.deleted then error("That design isn't in the library any more.", 0) end
+    ui_of(p).sel = id
+    start(p, d)
+  end)
 end
 function ACTS.leave(p)
   sandbox.leave(p)

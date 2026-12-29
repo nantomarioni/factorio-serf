@@ -2235,6 +2235,14 @@ class Runner:
         mid = {"x": (x1 + x2) / 2, "y": (y1 + y2) / 2}
         r = await self._do_build_ghosts({**mid, "radius": max(x2 - x1, y2 - y1) / 2 + 1})
         fails = []
+        # no ghost goes onto a standing belt that a splitter is to replace: those are placed straight onto it
+        swaps = {(b["name"], b["x"], b["y"]) for b in t.get("replaces") or []}
+        for p in ps:
+            if (p["name"], p["x"], p["y"]) in swaps:
+                m = await self._act({"op": "place", "name": p["name"], "x": p["x"], "y": p["y"],
+                                     "direction": dz.SIDE.get(p.get("dir"), "north"), **({"type": p["io"]} if p.get("io") else {})}, timeout=90)
+                if not m.get("ok"):
+                    r = {**r, "msg": f"{p['name']} at {p['x']:g},{p['y']:g}: {m.get('msg')}"[:200]}
         wants = (await self.g.call("library_wants", surface=self.g.surface or "nauvis", x1=x1, y1=y1, x2=x2, y2=y2)).get("wants")
         for w in wants or []:
             m = await self._do_insert({**w, "wanted": True})

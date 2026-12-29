@@ -14,6 +14,8 @@ local pick = require("scripts.pick")
 local tasks = require("scripts.tasks")
 local view = require("scripts.view")
 local library = require("scripts.library")
+local bench = require("scripts.bench")
+local benchview = require("scripts.benchview")
 local sandbox = require("scripts.sandbox")
 local route = require("scripts.route")
 local triggers = require("scripts.triggers")
@@ -38,6 +40,8 @@ script.on_event(defines.events.on_tick, function()
   jobs.tick()
   view.tick()
   library.tick()
+  bench.tick()
+  benchview.tick()
   if game.tick % 30 == 0 then
     panel.refresh()
     chat.refresh()
@@ -473,6 +477,42 @@ API.library = function() return library.api_list() end
 API.library_get = function(req) return library.api_get(req) end
 API.library_try = function(req) return library.api_try(req) end
 API.library_wants = function(req) return library.api_wants(req) end
+-- A layout to test or show: a library design (id), or pieces with their places on the planet.
+local function layout_of(req)
+  local s = game.surfaces[req.surface]
+  if not s then error("no planet " .. tostring(req.surface)) end
+  if req.id then
+    local d = library.api_get(req)
+    return d.string, {}, d.name, s
+  end
+  if type(req.entities) ~= "table" or #req.entities == 0 then error("no pieces in that layout") end
+  local str, bad = sandbox.from_entities(req.entities, jobs.pair_undergrounds(req.entities), game.forces.player, s, req.name)
+  return str, bad, req.name or "layout", s
+end
+API.bench_start = function(req)
+  local str, bad, name, s = layout_of(req)
+  local b = bench.load(tostring(req.agent), str, name, s, game.forces.player)
+  for i, items in pairs(req.items or {}) do for k = 1, 2 do bench.bring(b, tonumber(i), k, items[k] or nil) end end
+  if req.entities then bench.place(b, req.entities, bad) end
+  b.most = 60 * math.min(600, tonumber(req.seconds) or 180)
+  bench.start(b)
+  local r = bench.report(b)
+  r.missing = bad
+  return r
+end
+API.bench_report = function(req)
+  local b = bench.of(tostring(req.agent))
+  if not b then error("no test is running") end
+  local r = bench.report(b)
+  if req.done then bench.clear(b.key) end
+  return r
+end
+API.library_propose = function(req)
+  local str, bad = layout_of(req)
+  local r = library.api_propose(req, str)
+  r.missing = bad
+  return r
+end
 API.library_suggest = function(req) return library.api_suggest(req) end
 API.order = function(req) return late.order(req) end
 API.network = function(req) return late.network(req) end
@@ -977,7 +1017,7 @@ end
 
 -- Dev helper: run Lua in mod context (RCON only). Returns whatever the chunk returns.
 API.eval = function(req)
-  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick, view = view, library = library, sandbox = sandbox, tasks = tasks, route = route }, { __index = _G }))
+  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick, view = view, library = library, sandbox = sandbox, bench = bench, benchview = benchview, tasks = tasks, route = route }, { __index = _G }))
   if not fn then error(err) end
   return { result = fn() }
 end
@@ -1113,6 +1153,7 @@ script.on_event(defines.events.on_gui_click, function(e)
   tasks.on_click(e)
   view.on_click(e)
   library.on_click(e)
+  benchview.on_click(e)
   panel.on_click(e)  -- (checks the element is still there: a click may have closed its window)
 end)
 script.on_event(defines.events.on_gui_confirmed, function(e)
@@ -1125,7 +1166,11 @@ script.on_event(defines.events.on_gui_text_changed, function(e)
   ask.on_text(e)
   library.on_text(e)
 end)
-script.on_event(defines.events.on_gui_elem_changed, library.on_elem)
+script.on_event(defines.events.on_gui_elem_changed, function(e)
+  library.on_elem(e)
+  benchview.on_elem(e)
+end)
+ask.show_design = library.show
 script.on_event(defines.events.on_player_selected_area, pick.on_selected)
 
 commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf remove [name], /serf learn [name], /serf list", function(cmd)

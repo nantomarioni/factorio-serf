@@ -2407,19 +2407,10 @@ local function pair_undergrounds(entities)
   return out
 end
 
--- Things that can swap for each other in place (the game's fast-replace), so a ghost may go on top of one.
-local BELTISH = { ["transport-belt"] = true, ["underground-belt"] = true, splitter = true, loader = true,
-  ["loader-1x1"] = true, ["lane-splitter"] = true }
-local PIPEISH = { pipe = true, ["pipe-to-ground"] = true }
 local NOT_SOLID = { character = true, ["entity-ghost"] = true, ["tile-ghost"] = true, ["item-request-proxy"] = true,
   ["highlight-box"] = true, ["item-entity"] = true, corpse = true, ["character-corpse"] = true, ["deconstructible-tile-proxy"] = true }
 
-local function same_family(proto, o)
-  local a, b = proto.type, o.type
-  if (BELTISH[a] and BELTISH[b]) or (PIPEISH[a] and PIPEISH[b]) then return true end
-  local g = proto.fast_replaceable_group
-  return g ~= nil and g ~= "" and g == o.prototype.fast_replaceable_group
-end
+local same_family = util.same_family
 
 -- A built thing of ours in the ghost's footprint that the ghost can't replace (create_entity places ghosts without
 -- checking, so such a ghost could never be built). Trees and rocks don't count: the builder clears those.
@@ -2814,4 +2805,5 @@ function jobs.research_direct(args)
   return H.research.start({ char = { force = game.forces.player } }, { args = args })
 end
 
+jobs.pair_undergrounds = pair_undergrounds
 return jobs

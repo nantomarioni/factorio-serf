@@ -4,6 +4,11 @@ Date: 2026-12-29
   Features:
     - The serf builds from its blueprint library: it picks designs by name, tags, notes and folder, looks where each one's belts begin and end at the spot, and builds it exactly as you drew it, modules too. They come before its own blocks, and an edit counts from its next plan.
     - The serf never changes your designs. Ask it to suggest one and it saves a factory that stands into the Suggestions folder, which it only uses from once you've moved it. Designs with rails are yours to place.
+    - Test a design: the Test button in the library and in the sandbox runs a copy for real, feeds its belts, chests and pipes, and shows what comes out per minute, which machines wait and for what, and what has no power. You choose what each side of a belt brings.
+    - The serf tests the layouts it draws the same way before it builds them.
+    - Ask it to show you first ("show me first"), or choose that when you start a plan: it puts the design into the Proposals folder and asks. You open it in the sandbox from the question, change it by hand if you like, and it builds what you saved.
+    - A layout per planet: starter base, main bus, independent sites or city blocks ("@serf layout main bus"). It decides where new factories go and which of your folders fit.
+    - The sandbox has an Ore button, so mining sites can be drawn there.
   Changes:
     - Teach serf (Ctrl+Shift+T, /serf learn) puts the held blueprint or book into this library. The same name again replaces that design and keeps the version before it.
 ---------------------------------------------------------------------------------------------------

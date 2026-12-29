@@ -592,6 +592,11 @@ class Project:
             system += ("\nThe serf's planner has game-tested blocks it builds exactly (so an order that one of them covers, "
                        "fed by belts or pipes, is a safe size): " + ", ".join(names) + ".\n")
         ds = await self.actor.library() if hasattr(self.actor, "library") else []
+        layout = self.actor.layouts.of(getattr(self.actor.g, "surface", None) or "nauvis") if hasattr(self.actor, "layouts") else None
+        if layout:
+            from .layouts import ALL
+            system += f"\nThe base's layout: {ALL[layout][0]}: {ALL[layout][1]}\n"
+        ds = [d for d in ds if not d.get("proposal")]
         if ds:
             from . import designs as dz
             about = self.goal + " " + (self.plan["text"] if self.plan else "")
@@ -611,7 +616,7 @@ class Project:
                 "\n".join(f"- {n} (when: {b.get('when')}; got: {b.get('result') or '?'}): " + " | ".join(b["orders"])
                           for n, b in list(books.items())[-12:])
         if self.plan:
-            system += plans.for_project(self.plan["text"], self.speaker, self.plan.get("only"))
+            system += plans.for_project(self.plan["text"], self.speaker, self.plan.get("only"), bool(self.plan.get("show")))
         system += "\n" + rules.prompt()
         if self.focused:
             system += mode.PROJECT.format(name=self.actor.name, speaker=self.speaker)
