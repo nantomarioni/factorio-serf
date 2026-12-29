@@ -83,8 +83,9 @@ H.move = {
     if args.player then
       local p = util.find_player(args.player)
       if not (p and p.connected) then return fail("player " .. args.player .. " not online") end
-      if p.surface ~= a.char.surface then return fail("player is on another surface") end
-      goal = p.position
+      local at, on = util.at(p)
+      if on ~= a.char.surface then return fail("player is on another surface") end
+      goal = at
     elseif args.agent then
       local o = storage.agents[args.agent]
       if not (o and agents.alive(o)) then return fail("agent " .. args.agent .. " not found") end
@@ -2101,8 +2102,9 @@ H.follow = {
     if job.args.player then
       local p = util.find_player(job.args.player)
       if not (p and p.connected) then return fail("player " .. job.args.player .. " is not online") end
-      if p.surface ~= a.char.surface then return fail(job.args.player .. " is on another surface") end
-      target = p.position
+      local at, on = util.at(p)
+      if on ~= a.char.surface then return fail(job.args.player .. " is on another surface") end
+      target = at
     elseif job.args.agent then
       local o = storage.agents[job.args.agent]
       if not (o and agents.alive(o)) then return fail("agent " .. job.args.agent .. " not found") end

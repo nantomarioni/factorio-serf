@@ -90,6 +90,10 @@ reads the Helmod plan, checks it against what your base makes, carries and has r
 questions at once, with its own pick marked. What you leave for later is written down as a known limit. The finished plan is
 shown to you, and one click turns it into a task that builds it stage by stage and keeps to it (`jev/plans.py`).
 
+**Serf's blueprints** (Ctrl+Shift+B): a library of its own, apart from yours, with folders, tags, notes and earlier
+versions. Import a blueprint or a book you hold, or edit a design by hand in the sandbox, where everything is free, stands
+at once and is switched off. (The serf doesn't pick from this library yet.)
+
 **Watch it work:** Follow (Ctrl+Shift+L, or the button on its panel) takes the map view along with the serf while your
 character stays where it is; moving the map lets go. Live view is a small window that shows it while you play on. Also
 `/serf follow [name]` and `/serf view [name]`.

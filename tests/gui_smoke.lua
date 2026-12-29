@@ -284,6 +284,25 @@ run("watching: the map view follows, lets go when moved, the window keeps up wit
   package.loaded["scripts.util"] = util_was
 end)
 
+run("blueprint library: folders, tags, names, versions, search", function()
+  local util_was = package.loaded["scripts.util"]
+  package.loaded["scripts.util"] = { fit = function(_, s) return s[1], s[2] end }
+  package.loaded["scripts.sandbox"] = { info = function(s)
+    if s == "bad" then error("that isn't a blueprint the game can read", 0) end
+    return { label = "4 to 4", note = "#Bus #balancer Use when lanes are uneven", n = #s, by_name = { pipe = #s }, w = 1, h = 1, tiles = 0 }
+  end }
+  local library = require("scripts.library")
+  local a = library.add("one", nil, "Main bus/Balancers/ 4 lanes", "otterplex")
+  local b = library.add("two", nil, "Main bus / Balancers / 4 lanes", "otterplex")
+  local c = library.add("three", "Alone", nil, "otterplex")
+  assert(a.folder == "Main bus / Balancers / 4 lanes" and b.name == "4 to 4 (2)" and c.folder == "Generic", b.name)
+  assert(table.concat(a.tags, " ") == "bus balancer" and a.notes == "Use when lanes are uneven", a.notes)
+  assert(#library.find("Main bus", "") == 2 and #library.find("All", "#balancer alone") == 1 and #library.find("Deleted", "") == 0)
+  assert(table.concat(storage.library.folders, "|"):find("Main bus / Balancers|", 1, true), "the folder between is missing")
+  assert(not pcall(library.add, "bad", "x", nil, "otterplex") and #library.find("All", "") == 3, "a broken one went in")
+  package.loaded["scripts.util"], package.loaded["scripts.library"] = util_was, nil
+end)
+
 run("question box: opens, keeps what's typed, answers, and goes", function()
   package.loaded["scripts.util"] = { find_player = function() return player end, xy = function(p) return { p.x, p.y } end,
     fit = function(_, s) return s[1], s[2] end }

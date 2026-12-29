@@ -14,6 +14,16 @@ end
 
 local function r1(v) return math.floor(v * 10 + 0.5) / 10 end
 
+-- The surfaces the blueprint library draws on (scripts/sandbox.lua): no place of the game.
+util.SANDBOX = "serf-sandbox-"
+function util.is_sandbox(s) return s.name:sub(1, #util.SANDBOX) == util.SANDBOX end
+
+-- Where a player is, for the serf: what they look at, but never the sandbox.
+function util.at(p)
+  if util.is_sandbox(p.surface) then return p.physical_position, p.physical_surface end
+  return p.position, p.surface
+end
+
 -- Compact [x, y] for output.
 function util.xy(p) return { r1(p.x), r1(p.y) } end
 

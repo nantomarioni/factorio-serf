@@ -13,6 +13,8 @@ local ask = require("scripts.ask")
 local pick = require("scripts.pick")
 local tasks = require("scripts.tasks")
 local view = require("scripts.view")
+local library = require("scripts.library")
+local sandbox = require("scripts.sandbox")
 local route = require("scripts.route")
 local triggers = require("scripts.triggers")
 local marks = require("scripts.marks")
@@ -35,6 +37,7 @@ script.on_event(defines.events.on_tick, function()
   link.udp_tick()
   jobs.tick()
   view.tick()
+  library.tick()
   if game.tick % 30 == 0 then
     panel.refresh()
     chat.refresh()
@@ -141,7 +144,7 @@ script.on_event(defines.events.on_console_chat, function(e)
     return  -- a command, not an order for it
   end
   ask.on_ping(p, e.message or "")
-  link.push("chat", { tick = game.tick, player = p.name, message = e.message, position = util.xy(p.position) })
+  link.push("chat", { tick = game.tick, player = p.name, message = e.message, position = util.xy((util.at(p))) })
 end)
 
 ---------------------------------------------------------------------- API
@@ -969,7 +972,7 @@ end
 
 -- Dev helper: run Lua in mod context (RCON only). Returns whatever the chunk returns.
 API.eval = function(req)
-  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick, view = view, tasks = tasks, route = route }, { __index = _G }))
+  local fn, err = load(req.code, "crew-eval", "t", setmetatable({ storage = storage, util = util, chat = chat, panel = panel, ask = ask, pick = pick, view = view, library = library, sandbox = sandbox, tasks = tasks, route = route }, { __index = _G }))
   if not fn then error(err) end
   return { result = fn() }
 end
@@ -1176,8 +1179,10 @@ script.on_event(defines.events.on_lua_shortcut, function(e)
   if e.prototype_name == "factorio-serf-tasks" then tasks.toggle(game.get_player(e.player_index)) end
   if e.prototype_name == "factorio-serf-panel" then panel.toggle(game.get_player(e.player_index)) end
   if e.prototype_name == "factorio-serf-follow" then view.toggle_follow(game.get_player(e.player_index)) end
+  if e.prototype_name == "factorio-serf-library" then library.toggle(game.get_player(e.player_index)) end
   if e.prototype_name == "factorio-serf-live" then view.toggle_live(game.get_player(e.player_index)) end
 end)
+script.on_event("factorio-serf-library", function(e) library.toggle(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-follow", function(e) view.toggle_follow(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-chat", function(e) chat.toggle(game.get_player(e.player_index)) end)
 script.on_event("factorio-serf-teach", function(e) teach(game.get_player(e.player_index)) end)
@@ -1188,14 +1193,20 @@ script.on_event(defines.events.on_gui_click, function(e)
   ask.on_click(e)
   tasks.on_click(e)
   view.on_click(e)
+  library.on_click(e)
   panel.on_click(e)  -- (checks the element is still there: a click may have closed its window)
 end)
 script.on_event(defines.events.on_gui_confirmed, function(e)
   chat.on_confirmed(e)
   ask.on_confirmed(e)
   tasks.on_confirmed(e)
+  library.on_confirmed(e)
 end)
-script.on_event(defines.events.on_gui_text_changed, ask.on_text)
+script.on_event(defines.events.on_gui_text_changed, function(e)
+  ask.on_text(e)
+  library.on_text(e)
+end)
+script.on_event(defines.events.on_gui_elem_changed, library.on_elem)
 script.on_event(defines.events.on_player_selected_area, pick.on_selected)
 
 commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf remove [name], /serf learn [name], /serf list", function(cmd)
@@ -1233,7 +1244,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
       return
     end
     link.push("event", { type = "add", player = p.name, player_index = p.index, name = arg,
-      position = util.xy(p.position), surface = p.surface.name, tick = game.tick }, client)
+      position = util.xy((util.at(p))), surface = select(2, util.at(p)).name, tick = game.tick }, client)
     p.print("[serf] Calling a serf...")
   elseif sub == "learn" then
     -- Teach your serf a design: hold a blueprint or a book (or click the Teach serf shortcut), or paste a string.
@@ -1273,6 +1284,8 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
     tasks.toggle(p)
   elseif sub == "follow" then
     view.toggle_follow(p, arg)
+  elseif sub == "blueprints" then
+    library.toggle(p)
   elseif sub == "view" then
     view.toggle_live(p, arg)
   elseif sub == "panel" then
@@ -1295,6 +1308,7 @@ commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf rem
       .. "  /serf chat (or Ctrl+Shift+K): ask about your game, in a window.\n"
       .. "  /serf panel (or Ctrl+Shift+H): hide or show the panel at the top left.\n"
       .. "  /serf follow [name] (or Ctrl+Shift+L): the map view goes along with it.  /serf view [name]: a small live window.\n"
+      .. "  /serf blueprints (or Ctrl+Shift+B): its blueprint library, and a sandbox to edit them in.\n"
       .. "  /serf answer: the question your serf is waiting on, back on the screen.\n"
       .. "  Talk to it in chat: @serf build more iron smelting")
   end

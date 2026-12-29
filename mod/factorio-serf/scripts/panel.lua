@@ -120,7 +120,7 @@ function panel.draw_left(p, cards, brand)
   do
     local on = #cards > 0
     for _, s in ipairs { "factorio-serf-teach", "factorio-serf-chat", "factorio-serf-tasks", "factorio-serf-panel",
-      "factorio-serf-follow", "factorio-serf-live" } do
+      "factorio-serf-follow", "factorio-serf-live", "factorio-serf-library" } do
       if p.is_shortcut_available(s) ~= on then p.set_shortcut_available(s, on) end
     end
     local up = on and not storage.panel_hidden[p.index]
@@ -129,7 +129,7 @@ function panel.draw_left(p, cards, brand)
     if #cards == 0 or storage.panel_hidden[p.index] then
       if f then f.destroy() end
     else
-      if f and not f.watch then f.destroy() f = nil end  -- a panel from an older version
+      if f and not (f.watch and f.watch.library) then f.destroy() f = nil end  -- a panel from an older version
       if not f then
         f = p.gui.left.add { type = "frame", name = NAME, direction = "vertical" }
         f.style.maximal_width = 440
@@ -151,6 +151,8 @@ function panel.draw_left(p, cards, brand)
           tooltip = "The map view goes along with your serf; your character stays where it is. Moving the map lets go" }
         watch.add { type = "button", name = "live", caption = "Live view", tags = { serf_view = "live" },
           tooltip = "A small window that shows your serf while you play on" }
+        watch.add { type = "button", name = "library", caption = "Blueprints", tags = { serf_lib = "toggle" },
+          tooltip = "Your serf's own blueprints, and a sandbox to edit them in (Ctrl+Shift+B)" }
       end
       local small = (storage.panel_small or {})[p.index] or false
       f.head.title.caption = brand.title

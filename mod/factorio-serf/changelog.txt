@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.11.0
+Date: 2026-12-29
+  Features:
+    - Serf's blueprints (Ctrl+Shift+B): a library of its own, apart from yours, with folders, tags, notes, a picture of each design and the versions before the last.
+    - Edit a design by hand in a sandbox, where everything is free and stands at once. Machines are off there, so nothing in it touches the real game.
+    - Import blueprints and whole books (a book becomes a folder), paste them as text, or copy a design back to your own library.
+---------------------------------------------------------------------------------------------------
 Version: 0.10.0
 Date: 2026-12-28
   Features:

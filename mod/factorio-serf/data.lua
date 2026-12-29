@@ -117,4 +117,23 @@ data:extend {
     small_icon = "__base__/graphics/icons/signal/signal_L.png",
     small_icon_size = 64,
   },
+  -- The serf's blueprint library (scripts/library.lua)
+  {
+    type = "custom-input",
+    name = "factorio-serf-library",
+    key_sequence = "CONTROL + SHIFT + B",
+    consuming = "none",
+    action = "lua",
+  },
+  {
+    type = "shortcut",
+    name = "factorio-serf-library",
+    order = "z[serf]-g",
+    action = "lua",
+    associated_control_input = "factorio-serf-library",
+    icon = "__base__/graphics/icons/blueprint-book.png",
+    icon_size = 64,
+    small_icon = "__base__/graphics/icons/blueprint-book.png",
+    small_icon_size = 64,
+  },
 }

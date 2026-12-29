@@ -429,7 +429,8 @@ function observe.world(a)
   for _, t in pairs(force.research_queue or {}) do queue[#queue + 1] = t.name end
   local players = {}
   for _, p in pairs(game.connected_players) do
-    players[#players + 1] = { name = p.name, position = util.xy(p.position), surface = p.surface.name }
+    local at, s = util.at(p)
+    players[#players + 1] = { name = p.name, position = util.xy(at), surface = s.name }
   end
   local crew = {}
   for name, o in pairs(storage.agents) do

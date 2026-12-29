@@ -55,6 +55,12 @@ local function add_inv(o, inv)
 end
 local function inv_of(...) local o = {} for _, inv in pairs { ... } do add_inv(o, inv) end return flat(o) end
 local function empty(t) return next(t) == nil end
+-- the game's places: not the surfaces the mod's blueprint library draws on
+local function SURFACES()
+  local o = {}
+  for _, s in pairs(game.surfaces) do if s.name:sub(1, 13) ~= "serf-sandbox-" then o[#o + 1] = s end end
+  return o
+end
 """
 
 SITUATION = r"""
@@ -104,7 +110,7 @@ local SKIP = { ["transport-belt"] = true, pipe = true, ["pipe-to-ground"] = true
   ["tile-ghost"] = true, ["straight-rail"] = true, ["curved-rail-a"] = true, ["curved-rail-b"] = true,
   ["half-diagonal-rail"] = true, ["underground-belt"] = true }
 local FL = defines.flow_precision_index
-for _, s in pairs(game.surfaces) do
+for _, s in pairs(SURFACES()) do
   local ents = s.find_entities_filtered { force = F }
   if #ents > 0 or s == here then
     local d = { buildings = {}, turrets = nil }
@@ -285,7 +291,7 @@ return out
 MACHINES = r"""
 local out = {}
 local w = A.name
-for _, s in pairs(game.surfaces) do
+for _, s in pairs(SURFACES()) do
   if not A.planet or s.name == A.planet then
     for _, e in pairs(s.find_entities_filtered { force = F, type = { "assembling-machine", "furnace", "lab", "mining-drill",
         "agricultural-tower", "rocket-silo", "boiler", "generator", "reactor", "roboport", "container", "logistic-container", "beacon" } }) do
@@ -312,7 +318,7 @@ if not proto then
   for n in pairs(prototypes.item) do if n:find(A.item, 1, true) and #like < 15 then like[#like + 1] = n end end
   return { error = "no item with that name", similar = like }
 end
-for _, s in pairs(game.surfaces) do
+for _, s in pairs(SURFACES()) do
   for _, e in pairs(s.find_entities_filtered { force = F, type = { "container", "logistic-container", "cargo-landing-pad",
       "space-platform-hub", "car", "cargo-wagon", "spider-vehicle", "assembling-machine", "furnace" } }) do
     local inv = try(function() return e.get_output_inventory() end)

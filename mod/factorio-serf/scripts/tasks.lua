@@ -381,8 +381,8 @@ end
 ---------------------------------------------------------------------- the player's side
 local function push(p, client, what, data)
   data.type, data.act, data.player, data.tick = "task", what, p.name, game.tick
-  data.position = util.xy(p.position)
-  data.surface = p.surface.name
+  local at, s = util.at(p)
+  data.position, data.surface = util.xy(at), s.name
   link.push("event", data, client)
 end
 
