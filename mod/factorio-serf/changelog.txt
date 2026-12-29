@@ -1,4 +1,12 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.12.0
+Date: 2026-12-29
+  Features:
+    - The serf builds from its blueprint library: it picks designs by name, tags, notes and folder, looks where each one's belts begin and end at the spot, and builds it exactly as you drew it, modules too. They come before its own blocks, and an edit counts from its next plan.
+    - The serf never changes your designs. Ask it to suggest one and it saves a factory that stands into the Suggestions folder, which it only uses from once you've moved it. Designs with rails are yours to place.
+  Changes:
+    - Teach serf (Ctrl+Shift+T, /serf learn) puts the held blueprint or book into this library. The same name again replaces that design and keeps the version before it.
+---------------------------------------------------------------------------------------------------
 Version: 0.11.0
 Date: 2026-12-29
   Features:

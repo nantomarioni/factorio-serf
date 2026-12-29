@@ -92,7 +92,7 @@ shown to you, and one click turns it into a task that builds it stage by stage a
 
 **Serf's blueprints** (Ctrl+Shift+B): a library of its own, apart from yours, with folders, tags, notes and earlier
 versions. Import a blueprint or a book you hold, or edit a design by hand in the sandbox, where everything is free, stands
-at once and is switched off. (The serf doesn't pick from this library yet.)
+at once and is switched off. The serf builds from it: it picks a design by name, tags, notes and folder (one from Main bus or City blocks only for such a base) and builds it exactly as drawn, before any block of its own. It never changes yours; what it suggests on your request goes into Suggestions, which it leaves alone until you move it. Designs with rails are for you to place.
 
 **Watch it work:** Follow (Ctrl+Shift+L, or the button on its panel) takes the map view along with the serf while your
 character stays where it is; moving the map lets go. Live view is a small window that shows it while you play on. Also
@@ -213,6 +213,7 @@ and the lessons Opus wrote.
 | `jev/lint.py` | the plan checker |
 | `jev/router.py` | multi-belt router (undergrounds, tiers, kits) |
 | `jev/blueprints.py`, `jev/blueprints/` | built-in, game-tested blocks |
+| `jev/designs.py` | the player's blueprint library, as the planner sees it: choosing, trying out at a spot, a copy outside the save |
 | `jev/library.py` | the agent layer: lessons and designs Opus writes, playbooks the project manager writes |
 | `jev/project.py` | projects: the Opus manager that turns a big goal into orders |
 | `jev/progress.py` | how far into the game a world is (probe, milestones, rates) |

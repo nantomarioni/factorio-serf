@@ -204,6 +204,8 @@ def describe(step: dict) -> str:
     if d == "clear":
         only = step.get("only")
         return f"clear {', '.join(map(str, only)) if isinstance(only, list) else only or 'everything of mine'} around {at[4:]}"
+    if d == "stamp" and (step.get("design") or step.get("name")):
+        return f"build design {step.get('design') or step.get('name')} from the library{at}"
     if d == "build_ghosts":
         return f"build the planned buildings{at}"
     if d == "upgrade":
@@ -874,6 +876,8 @@ class Runner:
             return {"ok": False, "msg": f"couldn't get {s['item']}: {r.get('msg')}", "missing": {s["item"]: max(1, n)},
                     "unobtainable": True}
         a = {"op": "insert", "x": p[0], "y": p[1], "item": s["item"]}
+        if s.get("wanted"):  # modules a blueprint asks for: into the slots it has them in
+            a["wanted"] = True
         if n:
             a["count"] = n
         r = await self._act(a)
@@ -2187,6 +2191,10 @@ class Runner:
 
     async def _do_stamp(self, s):
         string = s.get("string")
+        if not string and (s.get("design") or s.get("name")):
+            r = await self._stamp_design(s)
+            if r:
+                return r
         if not string and s.get("name"):  # a blueprint a player taught it (Teach serf)
             from . import blueprints as bp
             try:
@@ -2202,6 +2210,45 @@ class Runner:
         if not r.get("ok"):
             return r
         return await self._do_build_ghosts({"x": s["x"], "y": s["y"], "radius": s.get("radius", 24)})
+
+    async def _stamp_design(self, s) -> dict | None:
+        """A design of the player's library (jev/designs.py), exactly as drawn, its modules too. None: no such design."""
+        from . import designs as dz
+        ds = await dz.fetch(self.g)
+        d = dz.pick(ds, s.get("design") or s.get("name"))
+        if not d:
+            if s.get("design"):
+                return {"ok": False, "msg": f"no design {s['design']!r} in the library (the designs tool lists them)"}
+            return None
+        if dz.has_rails(d):
+            return {"ok": False, "msg": f"{d['name']} has rails: only the player places that one"}
+        at = {"x": float(s["x"]), "y": float(s["y"]), "direction": s.get("direction") or "north"}
+        t = await self.g.call("library_try", id=d["id"], surface=self.g.surface or "nauvis", timeout=60, **at)
+        ps = list(t.get("pieces") or [])
+        if not ps or t.get("blocked") or t.get("locked"):
+            return {"ok": False, "msg": "nothing placed. " + dz.try_words(t)[:900]}
+        got = await self.g.call("library_get", id=d["id"], timeout=30)
+        r = await self._act({"op": "blueprint", "string": got["string"], "loose": True, **at})
+        if not r.get("ok"):
+            return r
+        x1, y1, x2, y2 = dz.box(ps)
+        mid = {"x": (x1 + x2) / 2, "y": (y1 + y2) / 2}
+        r = await self._do_build_ghosts({**mid, "radius": max(x2 - x1, y2 - y1) / 2 + 1})
+        fails = []
+        wants = (await self.g.call("library_wants", surface=self.g.surface or "nauvis", x1=x1, y1=y1, x2=x2, y2=y2)).get("wants")
+        for w in wants or []:
+            m = await self._do_insert({**w, "wanted": True})
+            if not m.get("ok"):
+                fails.append(f"{w['count']} {w['item']} for {w['x']:g},{w['y']:g}: {m.get('msg')}"[:160])
+        # what stands is what counts: another look at each piece
+        t = await self.g.call("library_try", id=d["id"], surface=self.g.surface or "nauvis", timeout=60, **at)
+        up, of = int(t.get("standing") or 0), len(ps)
+        msg = f"{d['name']}: {up} of {of} pieces stand"
+        if up < of:
+            msg += "; " + str(r.get("msg"))
+        if fails:
+            msg += f"; {len(fails)} machines without their modules: " + "; ".join(fails[:3])
+        return {**r, "ok": up >= of, "msg": msg}
 
     async def _do_build_ghosts(self, s):
         """Build every ghost around a point: fetch what's missing, build, repeat until none left or stuck."""
@@ -2276,7 +2323,7 @@ def parse_missing(msg: str) -> dict:
     return out
 
 
-def plan_needs(steps: list[dict], pole: str = "small-electric-pole") -> dict:
+def plan_needs(steps: list[dict], pole: str = "small-electric-pole", designs: list[dict] | None = None) -> dict:
     """Items a plan will use, so they can be fetched in one trip before it starts. Lines (connect) are estimated
     from the distance: belts/pipes ~ the walking distance plus a margin, poles ~ one per 5 tiles. `pole` is the one
     rows, power steps and spares will lay when a step doesn't name one (Runner.pick_pole): stocking small poles a
@@ -2298,6 +2345,10 @@ def plan_needs(steps: list[dict], pole: str = "small-electric-pole") -> dict:
             from .library import place_design
             for e in place_design(s.get("name", ""), s.get("x", 0), s.get("y", 0)) or []:
                 add(e.get("name"), 1)
+        elif d == "stamp" and designs:
+            from .designs import of_step
+            for name, n in ((of_step(designs, s) or {}).get("by_name") or {}).items():
+                add(name, n)
         elif d == "row":
             n = int(s.get("count", 1))
             add(s.get("machine", "assembling-machine-1"), n)

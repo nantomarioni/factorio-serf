@@ -182,6 +182,7 @@ class Actor(FastPaths):
         self._boxes_sent = None
         self.asked_ping: tuple[float, int] | None = None  # (when, order id): it asked for a ping for that order
         self.runner = Runner(game, self.log)
+        self.designs: list[dict] = []  # the player's blueprint library (jev/designs.py), as of the last plan
         self.orders: list[Order] = []
         self.current: Order | None = None
         self.wake = asyncio.Event()
@@ -1427,6 +1428,18 @@ class Actor(FastPaths):
         if bad:
             await self.say("couldn't learn " + "; ".join(bad[:3]))
 
+    async def library(self) -> list[dict]:
+        """The library as it is now (a player may have just edited it), copied outside the save too."""
+        from . import designs as dz
+        self.designs = await dz.fetch(self.g)
+        try:
+            n = await dz.backup(self.g, self.designs)
+            if n:
+                self.log({"kind": "library_backup", "designs": n})
+        except Exception as e:  # noqa: BLE001
+            self.log({"kind": "library_backup", "error": repr(e)[:200]})
+        return self.designs
+
     def _taught_words(self) -> str:
         """The blueprints players taught it, for the planner."""
         from . import blueprints as bp
@@ -2078,7 +2091,31 @@ class Actor(FastPaths):
             except Exception as e:  # noqa: BLE001  (a mod before 0.3.4 has no tags op)
                 return f"map tags aren't readable yet ({e}); ask the player what the place is for"
 
-        return {"area": area, "find": find, "recipe": recipe, "free_space": free_space, "me": me, "say": say,
+        async def designs(a):
+            from . import designs as dz
+            hits = dz.find(await self.library(), str(a.get("search") or ""), str(a.get("folder") or ""))
+            if not hits:
+                return "none" + (f" of the library's {len(self.designs)} designs" if self.designs else ": the library is empty")
+            return "\n".join(dz.line(d) for d in hits[:40]) + (f"\n({len(hits) - 40} more)" if len(hits) > 40 else "")
+
+        async def try_design(a):
+            from . import designs as dz
+            d = dz.pick(await self.library(), a.get("design"))
+            if not d:
+                return f"no design {a.get('design')!r} in the library"
+            return dz.try_words(await self.g.call("library_try", id=d["id"], surface=self.g.surface or "nauvis", x=float(a["x"]),
+                                                  y=float(a["y"]), direction=a.get("direction") or "north", timeout=60))
+
+        async def suggest_design(a):
+            x1, x2 = sorted((float(a["x1"]), float(a["x2"])))
+            y1, y2 = sorted((float(a["y1"]), float(a["y2"])))
+            if x2 - x1 > 128 or y2 - y1 > 128:
+                return "too big: at most 128 by 128 tiles"
+            r = await self.g.call("library_suggest", agent=self.name, surface=self.g.surface or "nauvis", x1=x1, y1=y1, x2=x2, y2=y2,
+                                  name=str(a["name"]), notes=str(a.get("notes") or ""), tags=[str(t) for t in a.get("tags") or []])
+            return f"in the library's Suggestions folder as {r['name']} ({r['n']} pieces); the player decides whether you'll use it"
+
+        return {"designs": designs, "try_design": try_design, "suggest_design": suggest_design, "area": area, "find": find, "recipe": recipe, "free_space": free_space, "me": me, "say": say,
                 "techs": techs, "production": production, "diagnose": diagnose, "start_project": start_project,
                 "rates": rates, "audit": audit, "pipes": pipes, "map_tags": map_tags, "network": network}
 
@@ -2142,7 +2179,10 @@ class Actor(FastPaths):
         return out
 
     async def _lint_steps(self, plan: dict) -> list[str]:
-        plan = dict(plan, steps=await self._bus_steps_as_ghosts(plan.get("steps") or []))
+        steps, own, wrong = await self._stamps_as_ghosts(plan.get("steps") or [])
+        if wrong:
+            return wrong
+        plan = dict(plan, steps=await self._bus_steps_as_ghosts(steps))
         pts = plan_points(plan.get("steps") or [])
         if not pts:
             return []
@@ -2162,8 +2202,39 @@ class Actor(FastPaths):
                     recipes.update(q.get("unlocks") or {})
                 except Exception:  # noqa: BLE001
                     pass
-        return lint(plan.get("steps") or [], w, await self.available(on_belts), recipes,
-                    await self.runner.reach_now())
+        have, reach = await self.available(on_belts), await self.runner.reach_now()
+        out = lint(plan.get("steps") or [], w, have, recipes, reach)
+        if own:  # a library design is built as the player drew it: what the checker says of it alone isn't up for change
+            asis = set(lint(own, w, have, recipes, reach))
+            out = [x for x in out if x not in asis]
+        return out
+
+    async def _stamps_as_ghosts(self, steps: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+        """For the plan checker: each library design as the pieces it lays, those alone, and what's wrong with its spot."""
+        from . import designs as dz
+        if not any(st.get("do") == "stamp" and not st.get("string") for st in steps):
+            return steps, [], []
+        ds = await self.library()
+        cleared = any(st.get("do") in ("clear", "mine_at", "landfill") for st in steps)  # (its spot may be made free first)
+        out, own, wrong = [], [], []
+        for n, st in enumerate(steps, start=1):
+            d = dz.of_step(ds, st)
+            if not d:
+                if st.get("do") == "stamp" and st.get("design"):
+                    wrong.append(f"step {n}: no design {st['design']!r} in the library")
+                out.append(st)
+                continue
+            if dz.has_rails(d):
+                wrong.append(f"step {n}: {d['name']} has rails, so only the player places it: tell them where")
+                continue
+            t = await self.g.call("library_try", id=d["id"], surface=self.g.surface or "nauvis", x=float(st["x"]), y=float(st["y"]),
+                                  direction=st.get("direction") or "north", timeout=60)
+            if t.get("locked") or (t.get("blocked") and not cleared):
+                wrong.append(f"step {n}: " + "\n".join(x for x in dz.try_words(t).split("\n") if x.startswith(("#", "BLOCKED", "NOT "))))
+            g = {"do": "ghosts", "entities": dz.as_entities(list(t.get("pieces") or []))}
+            out.append(g)
+            own.append(g)
+        return out, own, wrong
 
     async def available(self, extra: set[str] | None = None) -> set[str]:
         """Items the character can get: in storage, inventory or on nearby belts, or hand-craftable from those."""
@@ -2332,6 +2403,9 @@ class Actor(FastPaths):
             parts.append(self._ping_words())
         if self._taught_words():
             parts.append(self._taught_words())
+        if self.designs:
+            from .designs import prompt
+            parts.append("\n" + prompt(self.designs, o.text) + "\n")
         for st in self.runner.stashes:  # what a hop left behind, and where
             what = ", ".join(f"{n} {i}" for i, n in list(st["items"].items())[:8])
             parts.append(f"You left {st['total']} items ({what}) in chests on {st['surface']} at "
@@ -2346,6 +2420,7 @@ class Actor(FastPaths):
 
     async def _planned(self, o: Order, intro: str) -> bool:
         """Thinker plans, actor runs, code/Jev verify; failures and misses go back to the thinker (up to 4 plans)."""
+        await self.library()
         text = intro + "\n" + self._order_context(o)
         text += await self._others_words()
         if o.focus:
@@ -2692,7 +2767,7 @@ class Actor(FastPaths):
             steps = steps[:tail]
         done = []
         goal = plan.get("goal") or o.text
-        need = (await self.runner.reach_now()).needs(plan_needs(steps, pole=await self.runner.pick_pole(8)))
+        need = (await self.runner.reach_now()).needs(plan_needs(steps, pole=await self.runner.pick_pole(8), designs=self.designs))
         if need:
             await self.g.status(text="getting materials")
             fails = await self.runner.stock(need)

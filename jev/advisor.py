@@ -59,6 +59,9 @@ it's short; what is made in the factory and what is taken ready-made; more than 
 other fluids; where the product goes; what happens to side products, seeds, waste and spoilage, so nothing jams; what \
 spoils on the way and how the site starts again after running dry; the ground; power; the order of the stages (an \
 input that comes later can come from a hand-filled chest first). Skip what is obvious or already said, at most 6 at a time.
+- The player's own blueprints come first: look through the library (designs) for each part of the plan. Where one fits, the \
+plan names it by id and name, and the AI helper builds it exactly as drawn. One from a folder for a kind of base (Main bus, \
+City blocks) is only for such a base. One with rails or stations is placed by the player: say so.
 - Leaving something for later is a good answer: offer it as an option where the factory works without it, and say what \
 it limits.
 - After every round, write down where it stands with save_plan (the whole plan each time; you get it back with their next \
@@ -115,6 +118,9 @@ TOOLS = [
                "makes and takes. With it: every recipe with machine, count, modules and rates, power, what a belt "
                "carries, and what isn't researched yet.",
      _schema({"plan": {"type": "string", "description": "a plan's id (model_4) or main product (chemical-science-pack)"}})),
+    ("designs", "The serf's blueprint library: designs the player made for it, with id, folder, tags, size, contents and notes. "
+                "search: words for what's needed (best match first). folder: only that one.",
+     _schema({"search": {"type": "string"}, "folder": {"type": "string"}})),
     ("ask_player", "Ask the player what you need to know to go on: when you plan a build together, or when their question "
                    "can't be answered without it. " + questions.HOW + " Then end your turn with your short answer: theirs "
                    "come back as their next line.", questions.SCHEMA),
@@ -185,7 +191,7 @@ def looking_words(tool: str, a: dict) -> str:
     return {"machines": f"checking every {named('name')}", "stored": f"looking for {named('item')} in chests",
             "flows": "reading what's made and used", "facts": f"looking up {named('name')}",
             "diagnose": f"finding out what holds up {named('item')}", "next_techs": "checking the research",
-            "wiki": "reading the wiki", "network": "checking the power and robots",
+            "wiki": "reading the wiki", "designs": "looking through the blueprint library", "network": "checking the power and robots",
             "map_tags": "reading your map tags", "ground": "looking for room", "helmod": "reading your Helmod plan",
             "ask_player": "writing down its questions", "save_plan": "writing down the plan"}.get(tool, "looking over your factory")
 
@@ -258,6 +264,11 @@ class Advisor:
             x, y = float(a["x"]), float(a["y"])
             out = gs.ground_words(await gs.look(self.g, gs.GROUND, planet=planet, x=x, y=y, radius=float(a.get("radius") or 48)),
                                   x, y, int(a.get("w") or 0), int(a.get("h") or 0))
+        elif name == "designs":
+            from . import designs as dz
+            ds = await dz.fetch(self.g)
+            out = "\n".join(dz.line(d) for d in dz.find(ds, str(a.get("search") or ""), str(a.get("folder") or ""))[:40]) or (
+                "none" + (f" of its {len(ds)} designs" if ds else ": the library is empty"))
         elif name == "helmod":
             out = await gs.look(self.g, gs.HELMOD, plan=str(a["plan"]).strip() if a.get("plan") else None)
         elif name == "ask_player":

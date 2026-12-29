@@ -1,4 +1,3 @@
--- (The serf itself does not pick from it yet.)
 -- The serf's own blueprint library: apart from the player's (nothing goes in or comes out but by a click), in folders,
 -- with tags. A design is changed by hand in the sandbox (scripts/sandbox.lua); every save keeps the version before it.
 -- storage.library = { seq, folders = { path, ... }, list = { [id] = { id, name, folder, tags, notes, by, tick, w, h, n,
@@ -10,7 +9,7 @@ local util = require("scripts.util")
 local library = {}
 -- (A child element can't be called name, tags, text and so on: the element's own fields go first.)
 local NAME, BAR = "factorio_serf_library", "factorio_serf_drawing"
-local ALL, BIN = "All", "Deleted"
+local ALL, BIN, IDEAS = "All", "Deleted", "Suggestions"  -- (IDEAS: the serf's own, which it only uses once a player has moved them)
 local KEEP = 10  -- versions of a design
 
 local function lib()
@@ -184,10 +183,21 @@ local function import_text(text, folder)
   return out
 end
 
-local function add_all(p, items)
+local function same_name(name, folder)
+  for _, d in pairs(lib().list) do
+    if not d.deleted and d.name == trim(name):sub(1, 60) and (not folder or d.folder == folder) then return d end
+  end
+end
+
+-- again: a design that's there under that name gets a new version instead of a double.
+local function add_all(p, items, again)
   local ui, d, bad = ui_of(p), nil, 0
   for _, x in ipairs(items) do
-    local ok, r = pcall(library.add, x.string, x.name, x.folder, p.name)
+    local ok, r = pcall(function()
+      local old = again and x.name and same_name(x.name, x.folder and path_of(x.folder))
+      if old then new_version(old, x.string) return old end
+      return library.add(x.string, x.name, x.folder, p.name)
+    end)
     if ok then d = r else bad = bad + 1 end
   end
   if d then
@@ -196,6 +206,104 @@ local function add_all(p, items)
     ui.search = ""
   end
   p.print("[serf] Added " .. (#items - bad) .. " to serf's library." .. (bad > 0 and (" " .. bad .. " couldn't be read.") or ""))
+end
+
+-- Teach serf (Ctrl+Shift+T, /serf learn [name] [text]): what's held or pasted goes in; the same name again replaces it.
+function library.teach(p, name, text)
+  safely(p, function()
+    local items = text and import_text(text) or import_held(p)
+    if name and #items == 1 then items[1].name = name end
+    add_all(p, items, true)
+    if window(p) then library.toggle(p) library.toggle(p) end
+  end)
+end
+
+---------------------------------------------------------------------- the serf's side
+-- What it may choose from: everything but its own ideas and what's deleted.
+function library.api_list()
+  local out = {}
+  for _, d in pairs(lib().list) do
+    if not d.deleted and d.folder ~= IDEAS and d.folder:sub(1, #IDEAS + 3) ~= IDEAS .. " / " then
+      out[#out + 1] = { id = d.id, name = d.name, folder = d.folder, tags = d.tags, notes = d.notes, w = d.w, h = d.h, n = d.n,
+        by_name = d.by_name, version = d.at, tick = d.tick }
+    end
+  end
+  table.sort(out, function(a, b) return a.id < b.id end)
+  return { designs = out }
+end
+
+function library.api_get(req)
+  local d = lib().list[tonumber(req.id)]
+  if not d or d.deleted then error("no design #" .. tostring(req.id) .. " in the library") end
+  return { id = d.id, name = d.name, folder = d.folder, string = library.current(d) }
+end
+
+-- A design at a spot of a planet: every piece where it would stand, and what's in the way there.
+function library.api_try(req)
+  local d = lib().list[tonumber(req.id)]
+  if not d or d.deleted then error("no design #" .. tostring(req.id) .. " in the library") end
+  local s, f = game.surfaces[req.surface], game.forces.player
+  if not s then error("no planet " .. tostring(req.surface)) end
+  local dir = util.parse_dir(req.direction)
+  local list = sandbox.trial(library.current(d), f, s, req.x, req.y, dir)
+  local blocked, standing, locked = {}, 0, {}
+  for _, e in ipairs(list) do
+    local at = { e.x, e.y }
+    local here = s.find_entities_filtered { name = e.name, position = at, radius = 0.2, force = f }[1]
+    if here and (here.direction == e.dir or not here.supports_direction) then
+      standing = standing + 1
+    elseif not s.can_place_entity { name = e.name, position = at, direction = e.dir, force = f,
+        build_check_type = defines.build_check_type.blueprint_ghost, forced = true } then
+      local what = {}
+      for _, x in pairs(s.find_entities_filtered { area = { { e.box[1], e.box[2] }, { e.box[3], e.box[4] } }, limit = 3 }) do
+        if x.type ~= "character" then what[#what + 1] = x.name end
+      end
+      blocked[#blocked + 1] = { name = e.name, x = e.x, y = e.y, by = #what > 0 and table.concat(what, ", ") or s.get_tile(e.x, e.y).name }
+    end
+    for _, r in pairs { e.recipe or false, e.name } do
+      if r and f.recipes[r] and not f.recipes[r].enabled then locked[r] = true end
+    end
+    e.box, e.type = nil, nil
+  end
+  local names = {}
+  for r in pairs(locked) do names[#names + 1] = r end
+  table.sort(names)
+  return { id = d.id, name = d.name, n = d.n, pieces = list, blocked = blocked, standing = standing, locked = names }
+end
+
+-- What a robot would still put in (modules), around a spot: the serf does it by hand.
+function library.api_wants(req)
+  local s, out = game.surfaces[req.surface], {}
+  local area = { { req.x1, req.y1 }, { req.x2, req.y2 } }
+  for _, x in pairs(s.find_entities_filtered { type = "item-request-proxy", area = area }) do
+    local e = x.proxy_target
+    if e and e.force.name == "player" then
+      for _, plan in pairs(x.insert_plan) do
+        local n = 0
+        for _, at in pairs(plan.items.in_inventory or {}) do n = n + (at.count or 1) end
+        local name = type(plan.id) == "string" and plan.id or plan.id.name
+        if type(name) ~= "string" then name = name.name end
+        if n > 0 then out[#out + 1] = { x = e.position.x, y = e.position.y, item = name, count = n } end
+      end
+    end
+  end
+  return { wants = out }
+end
+
+-- A factory that stands, as an idea for the player to look at.
+function library.api_suggest(req)
+  local s = game.surfaces[req.surface]
+  local str = sandbox.with_stack(nil, function(st)
+    st.create_blueprint { surface = s, force = game.forces.player, area = { { req.x1, req.y1 }, { req.x2, req.y2 } },
+      always_include_tiles = false, include_entities = true, include_modules = true }
+    if not st.is_blueprint_setup() then error("nothing stands there") end
+    return st.export_stack()
+  end)
+  local d = library.add(str, req.name, IDEAS, req.agent)
+  d.tags, d.notes = tag_list(table.concat(req.tags or {}, " ")), trim(req.notes):sub(1, 2000)
+  game.print("[serf] " .. tostring(req.agent) .. " suggests a design: " .. plain(d.name) .. ". It's in Suggestions (Ctrl+Shift+B); move it to another "
+    .. "folder if serf should use it.")
+  return { id = d.id, name = d.name, n = d.n }
 end
 
 ---------------------------------------------------------------------- the window

@@ -176,12 +176,12 @@ local function shore(s, force, e, at)
 end
 
 -- Builds the blueprint around x, y. Returns how far its own coordinates were moved.
-local function put(s, force, str, x, y)
+local function put(s, force, str, x, y, dir, on_grid)
   return sandbox.with_stack(str, function(st)
     local list = st.get_blueprint_entities() or {}
     local tiles = st.get_blueprint_tiles() or {}
-    st.blueprint_snap_to_grid = nil  -- in the middle, whatever its grid; keep() puts it back
-    local ghosts = st.build_blueprint { surface = s, force = force, position = { x, y }, build_mode = defines.build_mode.forced,
+    if not on_grid then st.blueprint_snap_to_grid = nil end  -- in the middle, whatever its grid; keep() puts it back
+    local ghosts = st.build_blueprint { surface = s, force = force, position = { x, y }, direction = dir, build_mode = defines.build_mode.forced,
       skip_fog_of_war = false, raise_built = false }
     local function corner(l)
       local a, b = 1e9, 1e9
@@ -195,7 +195,7 @@ local function put(s, force, str, x, y)
     local gx, gy = corner(only)
     local bx, by = corner(list)
     local moved = { dx = gx - bx, dy = gy - by }
-    for _, e in pairs(list) do
+    for _, e in pairs((dir or 0) == 0 and list or {}) do
       if prototypes.entity[e.name].type == "offshore-pump" then
         shore(s, force, e, { x = e.position.x + moved.dx, y = e.position.y + moved.dy })
       end
@@ -318,6 +318,35 @@ function sandbox.picture(p, str, info)
     sandbox.settle(s, { { -SIZE / 2, y - 70 }, { SIZE / 2, y + 70 } })
     return { surface = s.index, x = 0, y = y }
   end
+end
+
+-- Where every piece of a design ends up when it's placed around x, y, turned to dir: worked out by placing it on a
+-- surface nobody visits, a whole number of its grid steps away.
+function sandbox.trial(str, force, like, x, y, dir)
+  local s = surface(PREFIX .. "trial-" .. like.name, like)
+  local grid = sandbox.with_stack(str, function(st) return st.blueprint_absolute_snapping and st.blueprint_snap_to_grid or nil end)
+  local gx, gy = 2 * (grid and grid.x or 1), 2 * (grid and grid.y or 1)
+  if gx > 200 or gy > 200 then error("its grid is too big to try out", 0) end
+  local ox, oy = math.floor(x / gx) * gx, math.floor(y / gy) * gy
+  ready(s, 0, 0)
+  blank(s)
+  put(s, force, str, x - ox, y - oy, dir, grid ~= nil)
+  sandbox.settle(s)
+  local out = {}
+  for _, e in pairs(s.find_entities_filtered { force = force }) do
+    local d = { name = e.name, type = e.type, x = e.position.x + ox, y = e.position.y + oy, dir = e.direction }
+    pcall(function() local r = e.get_recipe() d.recipe = r and r.name end)
+    if e.type == "underground-belt" then d.io = e.belt_to_ground_type end
+    if e.type == "inserter" then
+      d.pick = { e.pickup_position.x + ox, e.pickup_position.y + oy }
+      d.drop = { e.drop_position.x + ox, e.drop_position.y + oy }
+    end
+    local b = e.bounding_box
+    d.box = { b.left_top.x + ox, b.left_top.y + oy, b.right_bottom.x + ox, b.right_bottom.y + oy }
+    out[#out + 1] = d
+  end
+  blank(s)
+  return out
 end
 
 return sandbox

@@ -18,7 +18,7 @@ from .thinker import TOOLS
 
 MODEL = "claude-opus-5-6"
 LOOK_TOOLS = ("area", "find", "recipe", "free_space", "me", "production", "diagnose", "techs", "rates", "audit",
-              "pipes", "network")
+              "pipes", "network", "designs")
 ORDER_LIMIT = 45 * 60  # one order that runs longer is stopped and reported as unfinished
 
 # an order that is a project on its face, no planner turn needed to see it
@@ -591,6 +591,15 @@ class Project:
         if names:
             system += ("\nThe serf's planner has game-tested blocks it builds exactly (so an order that one of them covers, "
                        "fed by belts or pipes, is a safe size): " + ", ".join(names) + ".\n")
+        ds = await self.actor.library() if hasattr(self.actor, "library") else []
+        if ds:
+            from . import designs as dz
+            about = self.goal + " " + (self.plan["text"] if self.plan else "")
+            show = sorted(ds, key=lambda d: -dz.score(d, about))[:dz.SHOWN]
+            system += ("\nThe player's blueprint library, which the serf builds exactly as drawn. Where a design does what a "
+                       "stage needs, name it in the order (\"build library design #3 Red science ...\") instead of describing a "
+                       "layout; a design from a folder for one kind of base is only for such a base. The designs tool searches "
+                       "them all.\n" + "\n".join("- " + dz.line(d) for d in show) + "\n")
         rc = getattr(getattr(self.actor, "runner", None), "_reach", None)
         if rc and rc.words():
             system += (f"\nInserters here can be set to reach up to {rc.tiles} tiles (a mod), and the serf's planner does "

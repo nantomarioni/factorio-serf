@@ -57,7 +57,7 @@ local function entity_at(a, args, opts)
   local best, bd
   for _, e in pairs(cands) do
     local t = e.type
-    local skip = t == "character" or t == "character-corpse" or t == "item-entity"
+    local skip = t == "character" or t == "character-corpse" or t == "item-entity" or t == "item-request-proxy"
         or (not opts.any and (t == "resource" or t == "tree" or t == "simple-entity"))
     if not skip and e.name ~= "entity-ghost" then
       local bb = e.bounding_box
@@ -748,6 +748,43 @@ local function locked(e)
   return e.name .. " at " .. xystr(e.position) .. " is locked: nobody can open it"
 end
 
+-- The modules a blueprint asks for in a machine, each into the slot it's drawn in; what's put in is off the robots' list.
+local function fill_wanted(c, e, item)
+  local put, short = 0, 0
+  for _, x in pairs(c.surface.find_entities_filtered { type = "item-request-proxy", position = e.position, radius = 1 }) do
+    if x.proxy_target == e then
+      local left = {}
+      for _, plan in pairs(x.insert_plan) do
+        local id = plan.id
+        local name = type(id) == "string" and id or (type(id.name) == "string" and id.name or id.name.name)
+        local q = type(id) == "table" and id.quality or "normal"
+        q = type(q) == "string" and q or q.name
+        local slots = {}
+        for _, at in pairs(plan.items.in_inventory or {}) do
+          local inv, one = e.get_inventory(at.inventory), { name = name, quality = q, count = at.count or 1 }
+          local slot = inv and at.stack < #inv and inv[at.stack + 1]
+          if name == item and slot and not slot.valid_for_read and c.get_item_count { name = name, quality = q } >= one.count
+              and slot.set_stack(one) then
+            c.remove_item(one)
+            put = put + one.count
+          else
+            if name == item then short = short + one.count end
+            slots[#slots + 1] = at
+          end
+        end
+        if #slots > 0 or plan.items.grid_count then
+          plan.items.in_inventory = slots
+          left[#left + 1] = plan
+        end
+      end
+      if #left > 0 then x.insert_plan = left else x.destroy() end
+    end
+  end
+  if put == 0 then return fail("no " .. item .. " went into " .. e.name) end
+  if short > 0 then return fail(put .. " " .. item .. " put into " .. e.name .. ", " .. short .. " missing") end
+  return ok("put " .. put .. " " .. item .. " into " .. e.name .. " at " .. xystr(e.position), { inserted = put })
+end
+
 H.insert = {
   start = function(a, job)
     local args = job.args
@@ -781,6 +818,7 @@ H.insert = {
     if near == nil then return nil end
     if type(near) == "table" then return near end
     if not needs_reach(a, e) then return fail("out of reach of " .. e.name) end
+    if args.wanted then return fill_wanted(c, e, args.item) end
     local have = util.cheat() and (args.count or 50) or c.get_item_count(args.item)
     local count = math.min(args.count or have, have)
     if count <= 0 then return fail("no " .. args.item .. " in inventory") end
@@ -2452,6 +2490,8 @@ H.blueprint = {
         inv.destroy()
         return fail("that's not a valid single-blueprint string")
       end
+      -- a design of the library: around x, y, unless it belongs on the map's grid (as sandbox.trial places it)
+      if args.loose and not stack.blueprint_absolute_snapping then stack.blueprint_snap_to_grid = nil end
       local pos = util.pos(args.position or { args.x, args.y })
       if not (pos and pos.x) then inv.destroy() return fail("blueprint needs x,y") end
       ghosts = stack.build_blueprint { surface = c.surface, force = c.force, position = pos,

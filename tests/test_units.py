@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Offline unit tests (no game, no network): router, row layouts, compact layout notation, plan checker rules, world
 model belt lines and faults, failure facts.  Run: .venv/bin/python tests/test_units.py"""
+import asyncio
 import json
 import math
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -2926,6 +2928,104 @@ def test_plans():
         check("plans: one big task at a time", "one big task at a time" in said and len(started) == 1, said)
     asyncio.run(go())
 
+
+def test_library_designs():
+    from jev import designs as dz
+    ds = [{"id": 1, "name": "4 to 4", "folder": "Generic", "tags": ["balancer"], "notes": "", "w": 4, "h": 9, "n": 40,
+           "by_name": {"transport-belt": 30, "splitter": 6}},
+          {"id": 2, "name": "Bus branch", "folder": "Main bus / Branches", "tags": {}, "notes": "one lane off the bus", "w": 6,
+           "h": 3, "n": 12, "by_name": {"transport-belt": 10}},
+          {"id": 3, "name": "Iron unload", "folder": "City blocks", "tags": ["station"], "notes": "", "w": 30, "h": 9, "n": 99,
+           "by_name": {"straight-rail": 40, "train-stop": 1}}]
+    check("library: found by what's asked", dz.find(ds, "a belt balancer")[0]["id"] == 1 and dz.find(ds, "branch off the bus")[0]["id"] == 2)
+    check("library: a folder with those inside it", [d["id"] for d in dz.find(ds, folder="main bus")] == [2])
+    check("library: by id or name", dz.pick(ds, "#2")["id"] == 2 and dz.pick(ds, 3.0)["id"] == 3 and dz.pick(ds, "4 TO 4")["id"] == 1
+          and dz.pick(ds, "x") is None and dz.pick(ds, 9) is None)
+    check("library: rails are the player's", "only the player places" in dz.line(ds[2]) and not dz.has_rails(ds[0]))
+    check("library: nothing to say when it's empty", dz.prompt([], "x") == "" and "#2 Bus branch" in dz.prompt(ds, "x"))
+    many = [dict(ds[0], id=i, name=f"other {i}", tags=[]) for i in range(10, 60)] + ds[:1]
+    check("library: a big one shows the likeliest", "#1 4 to 4" in dz.prompt(many, "put a balancer there") and "21 more" in
+          dz.prompt(many, "balancer"), dz.prompt(many, "balancer")[-80:])
+    b = lambda x, y, d=4, n="transport-belt", **k: {"name": n, "x": x, "y": y, "dir": d, **k}  # noqa: E731
+    # a feed belt past an inserter into a machine, whose product goes onto a belt that leaves
+    ps = [b(0.5, 0.5), b(1.5, 0.5), b(2.5, 0.5), b(1.5, 1.5, 0, "inserter", pick=[1.5, 0.5], drop=[1.5, 2.5]),
+          b(1.5, 3.5, 0, "assembling-machine-2", recipe="iron-gear-wheel"),
+          b(1.5, 5.5, 0, "inserter", pick=[1.5, 4.5], drop=[1.5, 6.5]), b(1.5, 6.5), b(2.5, 6.5)]
+    e = dz.ends(ps)
+    check("library: which belt to feed and which leaves", e == {"in": [(0.5, 0.5, "east")], "out": [(2.5, 6.5, "east")],
+                                                              "last": [(2.5, 0.5, "east")]}, e)
+    ug = [b(0.5, 0.5, n="underground-belt", io="input"), b(4.5, 0.5, n="underground-belt", io="output")]
+    e = dz.ends(ug)
+    check("library: an underground is one line", len(e["in"]) == 1 and len(e["out"]) == 1 and e["out"][0][0] == 4.5, e)
+    sp = [b(1.5, 1.0, n="splitter"), b(2.5, 0.5), b(2.5, 1.5)]
+    e = dz.ends(sp)
+    check("library: a splitter's two sides", len(e["in"]) == 2 and len(e["out"]) == 2, e)
+    w = dz.try_words({"id": 1, "name": "4 to 4", "n": 8, "pieces": ps, "standing": 0, "locked": {},
+                      "blocked": [{"name": "splitter", "x": 1, "y": 2, "by": "water"}]})
+    check("library: a blocked spot says so", "BLOCKED" in w and "splitter at 1,2 by water" in w and "Belts to feed" in w, w)
+
+
+def test_library_stamp():
+    from jev.steps import Runner, plan_needs
+    d = {"id": 7, "name": "Gears", "folder": "Generic", "tags": [], "w": 3, "h": 3, "n": 1, "by_name": {"assembling-machine-3": 1}}
+    piece = {"name": "assembling-machine-3", "x": 10.5, "y": 10.5, "dir": 0, "recipe": "iron-gear-wheel"}
+
+    class G:
+        surface = "gleba"
+
+        def __init__(self, blocked=()):
+            self.blocked, self.built, self.calls = list(blocked), False, []
+
+        async def call(self, op, **k):
+            self.calls.append(op)
+            return {"library": {"designs": [d]}, "library_get": {"string": "S"}, "library_wants": {"wants": [
+                {"x": 10.5, "y": 10.5, "item": "speed-module", "count": 4}]}, "library_try": {
+                "id": 7, "name": "Gears", "n": 1, "pieces": [piece], "blocked": self.blocked, "standing": int(self.built)}}[op]
+
+    async def go(g):
+        r, acts = Runner(g), []
+
+        async def act(a, **k):
+            acts.append(a)
+            return {"ok": True}
+
+        async def ghosts(s):
+            g.built = True
+            return {"ok": True, "msg": "built 1"}
+
+        async def insert(s):
+            acts.append({"op": "insert", **s})
+            return {"ok": True}
+        r._act, r._do_build_ghosts, r._do_insert = act, ghosts, insert
+        return await r._do_stamp({"do": "stamp", "design": 7, "x": 10.5, "y": 10.5}), acts
+    res, acts = asyncio.run(go(G()))
+    check("library: built as drawn, its modules too", res["ok"] and "1 of 1 pieces stand" in res["msg"] and
+          acts[0]["string"] == "S" and acts[0]["loose"] and acts[1]["item"] == "speed-module" and acts[1]["count"] == 4, (res, acts))
+    res, acts = asyncio.run(go(G([{"name": "assembling-machine-3", "x": 10.5, "y": 10.5, "by": "cliff"}])))
+    check("library: nothing is laid where it doesn't fit", not res["ok"] and not acts and "cliff" in res["msg"], (res, acts))
+    n = plan_needs([{"do": "stamp", "design": "#7", "x": 1, "y": 1}], designs=[d])
+    check("library: its parts are fetched before", n.get("assembling-machine-3") == 1, n)
+
+
+def test_library_backup():
+    from jev import designs as dz
+    d = {"id": 1, "name": "A", "folder": "Generic", "tags": [], "notes": "", "version": 1, "tick": 5}
+
+    class G:
+        async def call(self, op, **k):
+            return {"string": f"S{d['tick']}"}
+    was = dz.lib_dir
+    with tempfile.TemporaryDirectory() as t:
+        dz.lib_dir = lambda: Path(t)
+        try:
+            n = [asyncio.run(dz.backup(G(), [d])), asyncio.run(dz.backup(G(), [d]))]
+            d["tick"] = 9
+            n += [asyncio.run(dz.backup(G(), [d])), asyncio.run(dz.backup(G(), []))]
+            have = json.loads((Path(t) / "designs_backup.json").read_text())
+        finally:
+            dz.lib_dir = was
+    check("library: copied outside the save, only what changed, and kept when it's gone", n == [1, 0, 1, 0] and have["1"]["string"]
+          == "S9", (n, have))
 
 
 if __name__ == "__main__":
