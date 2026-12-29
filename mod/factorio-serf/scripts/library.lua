@@ -237,7 +237,7 @@ end
 function library.api_get(req)
   local d = lib().list[tonumber(req.id)]
   if not d or d.deleted then error("no design #" .. tostring(req.id) .. " in the library") end
-  return { id = d.id, name = d.name, folder = d.folder, string = library.current(d) }
+  return { id = d.id, name = d.name, folder = d.folder, string = library.current(d), land = d.land }
 end
 
 -- A design at a spot of a planet: every piece where it would stand, and what's in the way there.
@@ -395,13 +395,13 @@ local function draw_design(p, f, ui)
   local d = ui.sel and lib().list[ui.sel]
   if not d then
     local l = box.add { type = "label", caption = "Serf's blueprints, apart from yours.\n\nImport: hold a blueprint or a book and click it below. "
-      .. "A book becomes a folder.\nEdit: change a design by hand in the sandbox and save it.\nCopy to mine: puts it in your hand, to use it or "
-      .. "keep it in your own library." }
+      .. "A book becomes a folder.\nEdit: change a design by hand in the sandbox and save it.\nUse: puts it in your hand to build with, without a copy "
+      .. "in your own library." }
     l.style.single_line = false
     l.style.maximal_width = 380
     return
   end
-  local pic = sandbox.picture(p, library.current(d), d)
+  local pic = sandbox.picture(p, library.current(d), d, d.land)
   if pic then
     local cam = box.add { type = "camera", name = "camera", position = { pic.x, pic.y }, surface_index = pic.surface,
       zoom = math.max(0.08, math.min(1.5, 380 / 32 / (d.w + 2), 230 / 32 / (d.h + 2))) }
@@ -445,7 +445,7 @@ local function draw_design(p, f, ui)
   button(row, "Save details", "details", "The name, folder, tags and notes above")
   button(row, "Edit", "edit", "Change it by hand in the sandbox")
   button(row, "Test", "test", "Runs a copy of it for real and measures what comes out")
-  button(row, "Copy to mine", "hold", "Puts a copy in your hand: use it, or put it in your own library")
+  button(row, "Use", "hold", "Takes it in your hand to build with, always the version shown here. It's gone when you let go (Q): no copy to keep up to date")
   button(row, "Delete", "delete", "Goes to the Deleted folder")
   for _, b in pairs(row.children) do b.style.minimal_width = 60 end
   if #d.versions > 1 then
@@ -536,7 +536,6 @@ local function draw_bar(p)
   row.add { type = "label", caption = "Item" }
   row.add { type = "choose-elem-button", name = "item", elem_type = "item", tooltip = "Pick anything to place; it's free here",
     elem_filters = { { filter = "place-result" } }, tags = { serf_lib = "item" } }
-  button(row, "Ore", "ore", "Puts a patch of iron ore in the middle of your view, to place drills on. It isn't saved")
   if d then button(row, "Save", "save", "Replaces the design; the version before it is kept") end
   local n = row.add { type = "textfield", name = "new_name", text = d and d.name or "", tooltip = "The new design's name" }
   n.style.width = 160
@@ -546,6 +545,31 @@ local function draw_bar(p)
   button(row, "Leave", "leave", "Back to your game. What's here stays until you edit something else")
   local l = f.add { type = "label", caption = "[color=0.7,0.7,0.7]Everything is free and stands at once. Machines are off here: nothing runs.[/color]" }
   l.style.font = "default-small"
+  -- one piece for another
+  ui.swap, ui.ground = ui.swap or {}, ui.ground or nil
+  row = f.add { type = "flow", name = "swap", direction = "horizontal" }
+  row.style.vertical_align = "center"
+  row.add { type = "label", caption = "Change" }
+  local PLACES = { { filter = "place-result" } }
+  row.add { type = "choose-elem-button", name = "from", elem_type = "item", item = ui.swap.from, elem_filters = PLACES, tags = { serf_lib = "swap_from" },
+    tooltip = "What to change. Empty: everything of the other one's kind" }
+  row.add { type = "label", caption = "to" }
+  row.add { type = "choose-elem-button", name = "to", elem_type = "item", item = ui.swap.to, elem_filters = PLACES, tags = { serf_lib = "swap_to" },
+    tooltip = "What it becomes, up or down. A belt takes its undergrounds and splitters along" }
+  button(row, "Everywhere", "swap_all", "In the whole design")
+  button(row, "In an area", "swap_area", "Drag over the part to change")
+  -- the ground
+  row = f.add { type = "flow", name = "ground", direction = "horizontal" }
+  row.style.vertical_align = "center"
+  row.add { type = "label", caption = "Ground" }
+  local g = ui.ground or {}
+  row.add { type = "choose-elem-button", name = "ore", elem_type = "entity", entity = g.ore, elem_filters = { { filter = "type", type = "resource" } },
+    tags = { serf_lib = "ground_ore" }, tooltip = "An ore or a well: choose it, then drag where it goes" }
+  row.add { type = "choose-elem-button", name = "tile", elem_type = "tile", tile = g.tile, elem_filters = { { filter = "hidden", invert = true } },
+    tags = { serf_lib = "ground_tile" }, tooltip = "Soil, water, concrete...: choose it, then drag where it goes" }
+  button(row, "Brush", "brush", "Takes the last one in your hand again. Drag lays it, Shift+drag takes it away")
+  button(row, "Eraser", "eraser", "Takes ore and ground away")
+  row.add { type = "label", caption = "[color=0.7,0.7,0.7]Saved with the design, for its tests.[/color]" }.style.font = "default-small"
   f.location = ui.bar_location or { x = 420, y = 60 }
 end
 
@@ -564,7 +588,7 @@ local function start(p, d)
   local ui = ui_of(p)
   if d and d.n > 5000 then error("That one is too big to edit here (" .. d.n .. " pieces).", 0) end
   local str = d and library.current(d)
-  local moved = sandbox.open(p, str)
+  local moved = sandbox.open(p, str, d and d.land)
   ui.editing = { id = d and d.id, moved = moved, from = str }
   local gone = str and lost(p, str)
   if gone then
@@ -587,14 +611,18 @@ local function save(p, as_new, name)
   if not e then return end
   local d = e.id and lib().list[e.id]
   local str = sandbox.keep(p, e.from, e.moved)
+  local land = sandbox.land(sandbox.of(p), p.force)
   if d and not as_new then
     local changed = new_version(d, str)
+    changed = changed or helpers.table_to_json(land or {}) ~= helpers.table_to_json(d.land or {})
+    d.land = land
     p.print("[serf] " .. (changed and ("Saved " .. plain(d.name) .. ", version " .. d.at .. ".") or "Nothing changed since the last save."))
   else
     name = trim(name)
     if name == "" then error("Give it a name first.", 0) end
     local folder = d and d.folder or (ui.folder ~= ALL and ui.folder ~= BIN and ui.folder) or "Generic"
     local made = library.add(str, name, folder, p.name)
+    made.land = land
     if d then made.tags, made.notes = tag_list(table.concat(d.tags, " ")), d.notes end
     e.id = made.id
     p.print("[serf] Saved " .. plain(made.name) .. " in " .. plain(made.folder) .. ".")
@@ -604,6 +632,28 @@ local function save(p, as_new, name)
   local now = e.from and sandbox.offset(p, e.from)
   if now then e.moved = now end
   draw_bar(p)
+end
+
+---------------------------------------------------------------------- the brush: ground, and one piece for another
+local BRUSH = "factorio-serf-brush"
+
+local function take_brush(p, brush, words)
+  if not sandbox.inside(p) then return end
+  if not (p.clear_cursor() and p.cursor_stack and p.cursor_stack.set_stack { name = BRUSH }) then error("Your hand is full: empty it (Q) and try again.", 0) end
+  ui_of(p).brush = brush
+  p.create_local_flying_text { text = words, create_at_cursor = true }
+end
+
+local function placed(item)  -- the building an item places
+  local i = item and prototypes.item[item]
+  return i and i.place_result and i.place_result.name or nil
+end
+
+local function swap(p, area)
+  local w = ui_of(p).swap or {}
+  local did, far = sandbox.swap(sandbox.of(p), p.force, placed(w.from), placed(w.to), area)
+  p.print("[serf] " .. (did == 0 and far == 0 and "Nothing there to change." or did .. " changed to [item=" .. w.to .. "] and its kind.")
+    .. (far > 0 and " " .. far .. " underground pairs stay as they are: the new ones don't reach that far." or ""))
 end
 
 ---------------------------------------------------------------------- clicks
@@ -648,6 +698,7 @@ function ACTS.hold(p, ui)
     p.cursor_stack.set_stack(st)
   end)
   p.cursor_stack_temporary = true
+  close(p)
 end
 function ACTS.delete(p, ui) lib().list[ui.sel].deleted = true ui.sel = nil draw(p) end
 function ACTS.restore(p, ui)
@@ -671,7 +722,16 @@ function ACTS.version(p, ui, t)
   measure(d)
   draw(p)
 end
-function ACTS.ore(p) if sandbox.inside(p) then sandbox.patch(p.surface, math.floor(p.position.x), math.floor(p.position.y)) end end
+function ACTS.brush(p, ui)
+  if not ui.ground then error("Choose an ore or a kind of ground first.", 0) end
+  take_brush(p, { ground = ui.ground }, "Drag to lay it, Shift+drag to take it away. Q when you're done.")
+end
+function ACTS.eraser(p) take_brush(p, { erase = true }, "Drag over ore or ground to take it away. Q when you're done.") end
+function ACTS.swap_all(p) swap(p) end
+function ACTS.swap_area(p, ui)
+  if not (ui.swap and ui.swap.to) then error("Choose what it should become.", 0) end
+  take_brush(p, { swap = true }, "Drag over what should change. Q when you're done.")
+end
 function ACTS.save(p) save(p) end
 function ACTS.save_new(p) save(p, true, p.gui.screen[BAR].row.new_name.text) end
 function ACTS.reset(p, ui)
@@ -680,12 +740,12 @@ function ACTS.reset(p, ui)
 end
 function ACTS.test(p, ui)
   local d = lib().list[ui.sel]
-  benchview.open(p, library.current(d), d.name, "library")
+  benchview.open(p, library.current(d), d.name, "library", d.land)
   close(p)
 end
 function ACTS.test_drawing(p, ui)
   local d = ui.editing and ui.editing.id and lib().list[ui.editing.id]
-  benchview.open(p, sandbox.keep(p), d and d.name or "your drawing", "sandbox")
+  benchview.open(p, sandbox.keep(p), d and d.name or "your drawing", "sandbox", sandbox.land(sandbox.of(p), p.force))
   library.update(p)
 end
 benchview.back = function(p, from)
@@ -741,11 +801,40 @@ end
 
 function library.on_elem(e)
   local el = e.element
-  if not (el and el.valid and el.tags.serf_lib == "item") then return end
+  local what = el and el.valid and el.tags.serf_lib
+  if not what then return end
   local p = game.get_player(e.player_index)
   safely(p, function()
+    local ui = ui_of(p)
+    if what == "swap_from" or what == "swap_to" then
+      ui.swap = ui.swap or {}
+      ui.swap[what:sub(6)] = el.elem_value
+      return
+    elseif what == "ground_ore" or what == "ground_tile" then
+      local kind = what:sub(8)
+      if not el.elem_value then ui.ground = nil return end
+      ui.ground = { [kind] = el.elem_value }
+      el.parent[kind == "ore" and "tile" or "ore"].elem_value = nil
+      return ACTS.brush(p, ui)
+    elseif what ~= "item" then
+      return
+    end
     if el.elem_value and sandbox.inside(p) and p.clear_cursor() then p.cursor_ghost = { name = el.elem_value } end
     el.elem_value = nil
+  end)
+end
+
+function library.on_brush(e, away)
+  if e.item ~= BRUSH then return end
+  local p = game.get_player(e.player_index)
+  local b = ui_of(p).brush
+  if not b or e.surface ~= sandbox.of(p) then return end
+  safely(p, function()
+    if b.swap then
+      if not away then swap(p, e.area) end
+    else
+      sandbox.paint(e.surface, e.area, b.ground, away or b.erase)
+    end
   end)
 end
 

@@ -131,8 +131,173 @@ local function trim_ore(s, laid, ghosts)
   for _, o in pairs(laid) do if o.valid and not keep[o.position.x .. "," .. o.position.y] then o.destroy() end end
 end
 
--- A patch of ore to draw a mining site on, around x, y.
-function sandbox.patch(s, x, y) return #lay_ore(s, "iron-ore", x - 20, y - 20, x + 19, y + 19) end
+---------------------------------------------------------------------- the ground: ores and terrain a design stands on
+local LAB = { ["lab-dark-1"] = true, ["lab-dark-2"] = true, ["lab-white"] = true }
+local LABS = { "lab-dark-1", "lab-dark-2", "lab-white" }
+
+local function lab(x, y) return { name = (x + y) % 2 == 0 and "lab-dark-1" or "lab-dark-2", position = { x, y } } end
+
+-- Is it a fluid's (a well)? Those stand apart from each other.
+local function well(name)
+  for _, p in pairs(prototypes.entity[name].mineable_properties.products or {}) do if p.type == "fluid" then return true end end
+  return false
+end
+
+local function anchor(s, force, area)  -- what a design's ground is measured from: the same corner of it, wherever it stands
+  local x, y
+  for _, e in pairs(s.find_entities_filtered { force = force, area = area }) do
+    x, y = math.min(x or 1e9, e.position.x), math.min(y or 1e9, e.position.y)
+  end
+  if x then return math.floor(x), math.floor(y) end
+end
+
+-- The ground under a design as rows { n = name, o = ore?, y, a, b }, from its corner. nil: just the floor.
+function sandbox.land(s, force)
+  local ax, ay = anchor(s, force)
+  if not ax then return end
+  local rows = {}
+  local function add(name, ore, x, y)
+    local k = (ore and "o" or "t") .. name .. ":" .. y
+    rows[k] = rows[k] or { n = name, o = ore, y = y - ay, xs = {} }
+    table.insert(rows[k].xs, x - ax)
+  end
+  for _, e in pairs(s.find_entities_filtered { type = "resource" }) do add(e.name, true, math.floor(e.position.x), math.floor(e.position.y)) end
+  for _, q in pairs(s.find_tiles_filtered { name = LABS, invert = true }) do
+    local n = q.hidden_tile or q.name
+    if not LAB[n] and n ~= "out-of-map" then add(n, nil, q.position.x, q.position.y) end
+  end
+  local keys, out = {}, {}
+  for k in pairs(rows) do keys[#keys + 1] = k end
+  table.sort(keys)
+  for _, k in ipairs(keys) do
+    local r = rows[k]
+    table.sort(r.xs)
+    local a, b
+    for _, x in ipairs(r.xs) do
+      if b and x == b + 1 then b = x else
+        if a then out[#out + 1] = { n = r.n, o = r.o, y = r.y, a = a, b = b } end
+        a, b = x, x
+      end
+    end
+    out[#out + 1] = { n = r.n, o = r.o, y = r.y, a = a, b = b }
+  end
+  return #out > 0 and out or nil
+end
+
+local function ore_at(s, x, y, name)
+  for _, o in pairs(s.find_entities_filtered { type = "resource", position = { x + 0.5, y + 0.5 }, radius = 0.4 }) do o.destroy() end
+  if name then s.create_entity { name = name, position = { x + 0.5, y + 0.5 }, amount = 1e6 } end
+end
+
+-- Puts that ground back under a design that stands (as ghosts, so far).
+local function lay_land(s, force, land, area)
+  local ax, ay = anchor(s, force, area)
+  if not (land and ax) then return end
+  local tiles, ores = {}, false
+  for _, r in ipairs(land) do ores = ores or r.o end
+  if ores then  -- its own ore counts, not what was laid only so that its drills could stand
+    local own = {}
+    for _, r in ipairs(land) do if r.o then for x = r.a, r.b do own[x + ax .. "," .. r.y + ay] = true end end end
+    for _, g in pairs(s.find_entities_filtered { type = "entity-ghost", ghost_type = "mining-drill", force = force, area = area }) do
+      local r, has = g.ghost_prototype.get_mining_drill_radius() or 1, false
+      local x1, y1 = math.floor(g.position.x - r + 0.01), math.floor(g.position.y - r + 0.01)
+      local x2, y2 = math.floor(g.position.x + r - 0.01), math.floor(g.position.y + r - 0.01)
+      for x = x1, x2 do for y = y1, y2 do has = has or own[x .. "," .. y] end end
+      if has then for x = x1, x2 do for y = y1, y2 do if not own[x .. "," .. y] then ore_at(s, x, y) end end end end
+    end
+  end
+  local function inside(x, y) return not area or (x >= area[1][1] and x < area[2][1] and y >= area[1][2] and y < area[2][2]) end
+  for _, r in ipairs(land) do
+    if prototypes[r.o and "entity" or "tile"][r.n] then  -- (a mod may be gone)
+      for x = r.a + ax, r.b + ax do
+        if inside(x, r.y + ay) then
+          if r.o then ore_at(s, x, r.y + ay, r.n) else tiles[#tiles + 1] = { name = r.n, position = { x, r.y + ay } } end
+        end
+      end
+    end
+  end
+  if #tiles > 0 then s.set_tiles(tiles, false, false, false) end
+end
+
+-- A drag of the brush: lays an ore or a kind of ground, or (erase) takes both away again. Returns how many tiles.
+function sandbox.paint(s, area, what, erase)
+  local x1, y1 = math.floor(area.left_top.x), math.floor(area.left_top.y)
+  local x2, y2 = math.max(x1, math.ceil(area.right_bottom.x) - 1), math.max(y1, math.ceil(area.right_bottom.y) - 1)
+  local h = SIZE / 2 - 100
+  x1, y1, x2, y2 = math.max(x1, -h), math.max(y1, -h), math.min(x2, h - 1), math.min(y2, h - 1)
+  if x2 < x1 or y2 < y1 then return 0 end
+  local box = { { x1, y1 }, { x2 + 1, y2 + 1 } }
+  local tiles = {}
+  if erase or what.ore then
+    for _, o in pairs(s.find_entities_filtered { type = "resource", area = box }) do o.destroy() end
+  end
+  if what and what.ore and not erase then
+    local step = well(what.ore) and 6 or 1
+    local fx, fy = x1 + math.floor((x2 - x1) % step / 2), y1 + math.floor((y2 - y1) % step / 2)
+    for x = fx, x2, step do for y = fy, y2, step do ore_at(s, x, y, what.ore) end end
+  else
+    for x = x1, x2 do for y = y1, y2 do tiles[#tiles + 1] = erase and lab(x, y) or { name = what.tile, position = { x, y } } end end
+    if erase then  -- (what lies on something else comes off first)
+      for _ = 1, 3 do s.set_tiles(tiles, false, false, false) end
+    else
+      s.set_tiles(tiles, false, false, false)
+    end
+  end
+  return (x2 - x1 + 1) * (y2 - y1 + 1)
+end
+
+---------------------------------------------------------------------- one kind of piece for another
+local TRIO = { ["transport-belt"] = true, ["underground-belt"] = true, splitter = true }
+
+-- The belt, underground belt and splitter of one speed.
+local function belt_set(proto)
+  local out = { [proto.type] = proto.name }
+  local stem = proto.name:match("^(.-)transport%-belt$") or proto.name:match("^(.-)underground%-belt$") or proto.name:match("^(.-)splitter$")
+  for kind in pairs(TRIO) do
+    local same = stem and prototypes.entity[stem .. kind]
+    if not out[kind] and same and same.type == kind then out[kind] = same.name end
+    if not out[kind] then
+      for name, p in pairs(prototypes.get_entity_filtered { { filter = "type", type = kind } }) do
+        if not p.hidden and math.abs(p.belt_speed - proto.belt_speed) < 1e-9 then out[kind] = name break end
+      end
+    end
+  end
+  return out
+end
+
+-- Every `from` (nil: anything of its kind) becomes a `to`; for belts the undergrounds and splitters too.
+-- Returns how many changed, and how many underground pairs didn't because the new ones don't reach that far.
+function sandbox.swap(s, force, from, to, area)
+  local a, z = from and prototypes.entity[from], prototypes.entity[to or ""]
+  if not z then error("Choose what it should become.", 0) end
+  if a and (not a.fast_replaceable_group or a.fast_replaceable_group == "" or a.fast_replaceable_group ~= z.fast_replaceable_group)
+      and not (TRIO[a.type] and TRIO[z.type]) then
+    error("The game can't swap [entity=" .. a.name .. "] for [entity=" .. z.name .. "].", 0)
+  end
+  local targets, only, types = {}, nil, { z.type }
+  if TRIO[z.type] then
+    targets, types = belt_set(z), { "transport-belt", "underground-belt", "splitter" }
+    if a then only = {} for _, n in pairs(belt_set(a)) do only[n] = true end end
+  else
+    targets[z.type] = z.name
+    if a then only, types = { [a.name] = true }, { a.type } targets[a.type] = z.name end
+  end
+  local did, far, skip = 0, 0, {}
+  for _, e in pairs(s.find_entities_filtered { type = types, force = force, area = area }) do
+    local new = e.valid and targets[e.type]
+    if new and e.name ~= new and (not only or only[e.name]) and e.prototype.fast_replaceable_group == prototypes.entity[new].fast_replaceable_group then
+      local other = e.type == "underground-belt" and e.underground_belt_neighbour
+      if other and math.abs(e.position.x - other.position.x) + math.abs(e.position.y - other.position.y) > prototypes.entity[new].max_underground_distance then
+        if not skip[e.unit_number] then far = far + 1 end
+        skip[other.unit_number] = true
+      elseif e.order_upgrade { target = new, force = force } then
+        local x, y = e.apply_upgrade()
+        for _, q in pairs { x, y } do if q and q.valid then did = did + 1 off(q) end end
+      end
+    end
+  end
+  return did, far
+end
 
 -- Ghosts become buildings, marks to remove or upgrade are carried out. Again and again rather than on events: undo,
 -- paste, upgrade planners and other mods all end in one of these three.
@@ -173,9 +338,11 @@ local function blank(s, area)
   for _, t in pairs(s.find_tiles_filtered { area = area, has_hidden_tile = true }) do
     s.set_tiles { { name = t.hidden_tile, position = t.position } }
   end
-  for _, t in pairs(s.find_tiles_filtered { area = area, name = "water" }) do
-    s.set_tiles { { name = (t.position.x + t.position.y) % 2 == 0 and "lab-dark-1" or "lab-dark-2", position = t.position } }
+  local tiles = {}
+  for _, t in pairs(s.find_tiles_filtered { area = area, name = LABS, invert = true }) do
+    if t.name ~= "out-of-map" then tiles[#tiles + 1] = lab(t.position.x, t.position.y) end
   end
+  if #tiles > 0 then s.set_tiles(tiles, false, false, false) end
 end
 
 local function far_free(s, tiles)
@@ -258,6 +425,7 @@ local function put(s, force, str, x, y, dir, on_grid)
 end
 
 ---------------------------------------------------------------------- the player's own
+function sandbox.of(p) return game.surfaces[sandbox.name(p)] end
 function sandbox.name(p) return PREFIX .. p.index end
 function sandbox.inside(p) return p.surface.name == sandbox.name(p) end
 
@@ -271,13 +439,14 @@ function sandbox.enter(p)
 end
 
 -- Shows this blueprint (nil: nothing) in the sandbox, in place of what was there.
-function sandbox.open(p, str)
+function sandbox.open(p, str, land)
   local s = surface(sandbox.name(p), p.physical_surface)
   ready(s, 0, 0)
   blank(s)
   local moved = { dx = 0, dy = 0 }
   if str then
     moved = put(s, p.force, str, 0, 0)
+    lay_land(s, p.force, land)
     sandbox.settle(s)
   end
   sandbox.enter(p)
@@ -368,26 +537,29 @@ function sandbox.look_at(p, s, at, wide)
 end
 
 -- Clean ground, with this design on it (its machines off; nil: nothing).
-function sandbox.fresh(s, str, force)
+function sandbox.fresh(s, str, force, land)
   ready(s, 0, 0)
   blank(s)
   if str then
     put(s, force, str, 0, 0)
+    lay_land(s, force, land)
     sandbox.settle(s)
   end
 end
 
 ---------------------------------------------------------------------- pictures
 -- The design as it looks, for a camera in the library's window: built on a surface nobody visits.
-function sandbox.picture(p, str, info)
+function sandbox.picture(p, str, info, land)
   local s = surface(PREFIX .. "pictures", p.physical_surface)
   local y = (p.index - 1) * (100 + SPOTS) - SIZE / 2 + 80
   if y > SIZE / 2 - 80 then y = 0 end
   ready(s, 0, y)
-  blank(s, { { -SIZE / 2, y - 70 }, { SIZE / 2, y + 70 } })
+  local area = { { -SIZE / 2, y - 70 }, { SIZE / 2, y + 70 } }
+  blank(s, area)
   if str and info.h <= 130 and info.w <= 400 and info.n <= 3000 then
     put(s, p.force, str, 0, y)
-    sandbox.settle(s, { { -SIZE / 2, y - 70 }, { SIZE / 2, y + 70 } })
+    lay_land(s, p.force, land, area)
+    sandbox.settle(s, area)
     return { surface = s.index, x = 0, y = y }
   end
 end

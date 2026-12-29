@@ -1,4 +1,13 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.13.0
+Date: 2026-12-29
+  Features:
+    - Test: each way in and out shows its own rate, and how it's spread over the two sides of the belt, in the window and on the ground.
+    - Test: Stop only stops what comes in, so the design runs empty. "Empty it" takes everything out at once. The results stay.
+    - Sandbox: change one piece for another, up or down, in the whole design or in an area. Belts take their undergrounds and splitters along.
+    - Sandbox: a brush for every ore, well and kind of ground, and an eraser, in place of the Ore button. The ground is saved with the design, and its tests use it.
+    - Library: "Use" puts a design in your hand to build with, always its current version, without a copy in your own library.
+---------------------------------------------------------------------------------------------------
 Version: 0.12.1
 Date: 2026-12-29
   Bugfixes:

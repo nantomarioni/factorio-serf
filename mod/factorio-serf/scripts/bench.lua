@@ -10,6 +10,7 @@ local FORCE = "serf-bench"
 local AT = { [0] = { 0, -1 }, [4] = { 1, 0 }, [8] = { 0, 1 }, [12] = { -1, 0 } }
 local SIDE = { [0] = "north", [4] = "east", [8] = "south", [12] = "west" }
 local BELTS = { "transport-belt", "underground-belt", "splitter" }
+local TRANSPORT = { ["transport-belt"] = true, ["underground-belt"] = true, splitter = true }
 local MAKERS = { ["assembling-machine"] = true, furnace = true, ["rocket-silo"] = true }
 local LONGEST = 10 * 3600  -- ticks: a test nobody stops ends by itself
 local EVERY = 300          -- a snapshot of the counts every 5 s
@@ -193,7 +194,7 @@ local function study(b)
       end
       b.ins[#b.ins + 1] = { chest = e, x = e.position.x, y = e.position.y, name = e.name, want = want, items = {}, n = 0 }
     elseif given[u] and not taken[u] then
-      b.sinks[#b.sinks + 1] = e
+      b.sinks[#b.sinks + 1] = { e = e, x = e.position.x, y = e.position.y }
     end
   end
   -- Which way in brings what: the item fewest others bring yet, two at most (one per lane). A way in left with nothing
@@ -291,14 +292,15 @@ end
 
 local function build(b)
   local s = b.surface
-  sandbox.fresh(s, b.str, b.force)
+  sandbox.fresh(s, b.str, b.force, b.land)
   b.box = { extent(b) }
   study(b)
   pipes(b)
 end
 
 -- Puts a design on the bench: what comes in where is guessed from its recipes, and can be changed (bench.bring).
-function bench.load(key, str, name, like, f)
+-- land: the ground it was drawn on (sandbox.land).
+function bench.load(key, str, name, like, f, land)
   local i = sandbox.info(str)
   if i.n == 0 then error("there's nothing to test", 0) end
   if i.n > 4000 then error("that one is too big to test (" .. i.n .. " pieces)", 0) end
@@ -306,7 +308,7 @@ function bench.load(key, str, name, like, f)
     if n:find("rail") or n == "train-stop" then error("a design with rails can't be tested: there are no trains here", 0) end
   end
   storage.benches = storage.benches or {}
-  local b = { key = key, str = str, name = name, n = i.n, force = force_like(f), surface = sandbox.test_ground(key, like) }
+  local b = { key = key, str = str, name = name, n = i.n, land = land, force = force_like(f), surface = sandbox.test_ground(key, like) }
   storage.benches[key] = b
   build(b)
   return b
@@ -379,7 +381,9 @@ function bench.start(b)
     build(b)  -- from clean ground
     for i, w in ipairs(b.ins) do if items[i] then w.items = items[i] w.guess = nil end end
   end
-  b.started, b.stopped, b.brought, b.left, b.made, b.used, b.snaps, b.state, b.looks, b.notes = game.tick, nil, {}, {}, {}, {}, {}, {}, 0, {}
+  b.started, b.stopped, b.brought, b.left, b.snaps, b.state, b.notes = game.tick, nil, {}, {}, {}, {}, {}
+  b.draining, b.stuck, b.dead = nil, nil, nil
+  for _, w in ipairs(b.ins) do w.got, w.side = nil, nil end
   power(b)
   local fast = best_belt()
   for _, w in ipairs(b.ins) do
@@ -393,7 +397,7 @@ function bench.start(b)
     o.belt = extra_belt(b, (o.name:gsub("underground%-belt", "transport-belt"):gsub("splitter", "transport-belt")), o.x + v[1], o.y + v[2], o.dir)
     if not o.belt then o.belt = belt_at(b, o) end
   end
-  if b.surface.count_entities_filtered { type = "mining-drill", force = b.force } > 0 then b.notes.ore = "its drills stand on ore put there for the test" end
+  if b.surface.count_entities_filtered { type = "mining-drill", force = b.force } > 0 and not b.land then b.notes.ore = "its drills stand on ore put there for the test" end
   for _, e in ipairs(b.surface.find_entities_filtered { force = b.force }) do
     pcall(function() e.disabled_by_script = false end)
     local ok, fuel = pcall(start_fuel, e)
@@ -401,10 +405,47 @@ function bench.start(b)
   end
 end
 
+local function loose(b)  -- what lies on its belts
+  local n = 0
+  for _, e in ipairs(b.surface.find_entities_filtered { type = BELTS, force = b.force }) do
+    for i = 1, e.get_max_transport_line_index() do n = n + e.get_transport_line(i).get_item_count() end
+  end
+  return n
+end
+
+local function rest(b)  -- machines off
+  b.draining = nil
+  b.stuck = loose(b)
+  for _, e in ipairs(b.surface.find_entities_filtered { force = b.force }) do pcall(function() e.disabled_by_script = true end) end
+end
+
+-- Nothing comes in any more and the results stand; what's in it still runs out.
 function bench.stop(b)
   if not b or not b.started or b.stopped then return end
-  b.stopped = game.tick
-  for _, e in ipairs(b.surface.find_entities_filtered { force = b.force }) do pcall(function() e.disabled_by_script = true end) end
+  b.stopped, b.draining = game.tick, game.tick
+  for _, w in ipairs(b.ins) do if w.chest and w.chest.valid then w.chest.get_inventory(defines.inventory.chest).clear() end end
+end
+
+-- Everything out of it at once; the results stay.
+function bench.wipe(b)
+  if not b.started then return end
+  if not b.stopped then b.stopped = game.tick end
+  for _, e in ipairs(b.surface.find_entities_filtered { force = b.force }) do
+    if TRANSPORT[e.type] then
+      for i = 1, e.get_max_transport_line_index() do e.get_transport_line(i).clear() end
+    elseif e.type == "inserter" then
+      e.held_stack.clear()
+    elseif MAKERS[e.type] then
+      e.crafting_progress = 0
+      for _, inv in pairs { e.get_inventory(defines.inventory.crafter_input) or false, e.get_output_inventory() or false } do if inv then inv.clear() end end
+    elseif e.type == "container" or e.type == "logistic-container" then
+      e.get_inventory(defines.inventory.chest).clear()
+    elseif e.type == "lab" then
+      e.get_inventory(defines.inventory.lab_input).clear()
+    end
+    pcall(e.clear_fluid_inside)
+  end
+  rest(b)
 end
 
 function bench.clear(key)
@@ -417,8 +458,14 @@ end
 ---------------------------------------------------------------------- running
 local function count(t, name, n) t[name] = (t[name] or 0) + n end
 
+-- The same, for one way in or out: by item, and by side of the belt (1 left, 2 right).
+local function tally(o, name, n, side)
+  o.got, o.side = o.got or {}, o.side or { 0, 0 }
+  count(o.got, name, n)
+  if side then o.side[side] = o.side[side] + n end
+end
+
 local function look(b)  -- once a second: what each machine is doing
-  b.looks = b.looks + 1
   local names = {}
   for k, v in pairs(defines.entity_status) do names[v] = k end
   for _, e in ipairs(b.surface.find_entities_filtered { type = { "assembling-machine", "furnace", "lab", "mining-drill", "rocket-silo", "agricultural-tower" }, force = b.force }) do
@@ -454,7 +501,7 @@ local function dead(b)
   b.dead = out
 end
 
-local function run(b)
+local function feed(b)
   for _, w in ipairs(b.ins) do
     if w.chest then
       if game.tick % 60 == 0 and w.chest.valid then
@@ -462,26 +509,40 @@ local function run(b)
           local n = w.items[i]
           if n then
             local short = prototypes.item[n].stack_size * 2 - w.chest.get_item_count(n)
-            if short > 0 then count(b.brought, n, w.chest.insert { name = n, count = short }) end
+            local put = short > 0 and w.chest.insert { name = n, count = short } or 0
+            if put > 0 then
+              count(b.brought, n, put)
+              tally(w, n, put)
+            end
           end
         end
       end
     elseif w.feed and w.feed.valid then
       for i = 1, 2 do
         local line = w.items[i] and w.feed.get_transport_line(i)
-        if line and line.can_insert_at_back() and line.insert_at_back { name = w.items[i], count = 1 } then count(b.brought, w.items[i], 1) end
+        if line and line.can_insert_at_back() and line.insert_at_back { name = w.items[i], count = 1 } then
+          count(b.brought, w.items[i], 1)
+          tally(w, w.items[i], 1, i)
+        end
       end
     end
   end
+end
+
+-- What reaches an end is taken away, and counted while the test runs. Returns whether anything did.
+local function empty(b)
+  local counts, any = not b.stopped, false
   for _, o in ipairs(b.outs) do
     if o.belt and o.belt.valid then
       for i = 1, o.belt.get_max_transport_line_index() do
         local line = o.belt.get_transport_line(i)
         if line.get_item_count() > 0 then
           for _, x in pairs(line.get_contents()) do
-            count(b.left, x.name, x.count)
-            o.got = o.got or {}
-            count(o.got, x.name, x.count)
+            any = true
+            if counts then
+              count(b.left, x.name, x.count)
+              tally(o, x.name, x.count, (i - 1) % 2 + 1)
+            end
           end
           line.clear()
         end
@@ -490,19 +551,29 @@ local function run(b)
   end
   if game.tick % 60 == 0 then
     for _, c in ipairs(b.sinks) do
-      if c.valid then
-        local inv = c.get_inventory(defines.inventory.chest)
-        for _, x in pairs(inv.get_contents()) do count(b.left, x.name, x.count) end
+      if c.e.valid then
+        local inv = c.e.get_inventory(defines.inventory.chest)
+        for _, x in pairs(inv.get_contents()) do
+          any = true
+          if counts then
+            count(b.left, x.name, x.count)
+            tally(c, x.name, x.count)
+          end
+        end
         inv.clear()
       end
     end
-    look(b)
-    if (game.tick - b.started) > 240 then dead(b) end
   end
+  return any
+end
+
+local function flow(b)
+  local counts = not b.stopped
   if game.tick % 5 == 0 then
     for _, p in ipairs(b.pipes) do
       if p.e.valid then
         if p.way == "in" then
+          if not counts then goto next end
           local fl = { name = p.fluid, amount = 2000, temperature = prototypes.fluid[p.fluid].default_temperature < 100 and nil or prototypes.fluid[p.fluid].max_temperature }
           local ok, n = pcall(p.seg and p.e.add_fluid_segment_fluid or p.e.add_fluid, p.i, fl)
           if ok and type(n) == "number" then count(b.brought, p.fluid, n) end
@@ -510,14 +581,46 @@ local function run(b)
           local ok, n = pcall(p.seg and p.e.remove_fluid_segment_fluid or p.e.remove_fluid, p.i, 1e6)
           if ok then
             n = type(n) == "table" and n.amount or n
-            if type(n) == "number" then count(b.left, p.fluid, n) end
+            if type(n) == "number" and counts then count(b.left, p.fluid, n) end
           end
         end
       end
+      ::next::
     end
   end
+end
+
+local function ports(b)  -- every way in and out by a key: { key = its table }
+  local out = {}
+  for i, w in ipairs(b.ins) do out["i" .. i] = w end
+  for i, o in ipairs(b.outs) do out["o" .. i] = o end
+  for i, c in ipairs(b.sinks) do out["c" .. i] = c end
+  return out
+end
+
+local function run(b)
+  if b.stopped then
+    if not b.draining then return end
+    if empty(b) then b.draining = game.tick end
+    flow(b)
+    -- 5 quiet seconds: what's left won't come out by itself (two minutes at most)
+    if game.tick - b.draining > 300 or game.tick - b.stopped > 7200 then rest(b) end
+    return
+  end
+  feed(b)
+  empty(b)
+  flow(b)
+  if game.tick % 60 == 0 then
+    look(b)
+    if (game.tick - b.started) > 240 then dead(b) end
+  end
   if (game.tick - b.started) % EVERY == 0 then
-    local snap = { t = game.tick, brought = {}, left = {} }
+    local snap = { t = game.tick, brought = {}, left = {}, ports = {} }
+    for k, o in pairs(ports(b)) do
+      local got = {}
+      for n, c in pairs(o.got or {}) do got[n] = c end
+      snap.ports[k] = { got = got, side = { o.side and o.side[1] or 0, o.side and o.side[2] or 0 } }
+    end
     for k, v in pairs(b.brought) do snap.brought[k] = v end
     for k, v in pairs(b.left) do snap.left[k] = v end
     b.snaps[#b.snaps + 1] = snap
@@ -527,11 +630,11 @@ end
 
 function bench.tick()
   for _, b in pairs(storage.benches or {}) do
-    if b.started and not b.stopped then
+    if b.started and (not b.stopped or b.draining) then
       if not b.surface.valid then storage.benches[b.key] = nil
       else
         run(b)
-        if game.tick - b.started > (b.most or LONGEST) then bench.stop(b) end
+        if not b.stopped and game.tick - b.started > (b.most or LONGEST) then bench.stop(b) end
       end
     end
   end
@@ -588,6 +691,7 @@ function bench.report(b)
   if not b.started then return out end
   local first, last = b.snaps[1], b.snaps[#b.snaps]
   local mid = b.snaps[math.max(1, math.floor(#b.snaps / 2) + 1)]
+  out.draining, out.stuck = b.draining and loose(b) or nil, b.stuck
   out.seconds = math.floor(((b.stopped or game.tick) - b.started) / 60)
   local span = first and (last.t - first.t) / 3600 or 0
   local function rates(what)
@@ -596,6 +700,17 @@ function bench.report(b)
       return { name = k, total = math.floor(v + 0.5), per_min = span > 0 and math.floor(d / span * 10 + 0.5) / 10 or 0 }
     end)
   end
+  -- one way in or out: per minute by item, and per side of its belt
+  local function per(o, k)
+    local list, sides = {}, nil
+    local a, z = first and first.ports[k], last and last.ports[k]
+    local function rate(p, q) return span > 0 and math.floor((p - q) / span * 10 + 0.5) / 10 or 0 end
+    for n in pairs(o.got or {}) do list[#list + 1] = { name = n, per_min = rate(z and z.got[n] or 0, a and a.got[n] or 0) } end
+    table.sort(list, function(p, q) if p.per_min ~= q.per_min then return p.per_min > q.per_min end return p.name < q.name end)
+    if o.side and a and z then sides = { rate(z.side[1], a.side[1]), rate(z.side[2], a.side[2]) } end
+    return list, sides
+  end
+  for i, w in ipairs(b.ins) do ways[i].rates, ways[i].sides = per(w, "i" .. i) end
   out.brings, out.gives = rates("brought"), rates("left")
   local most = could(b)
   for _, g in ipairs(out.gives) do g.most = most[g.name] and math.floor(most[g.name] * 10 + 0.5) / 10 or nil end
@@ -615,7 +730,13 @@ function bench.report(b)
     return { name = k, count = table_size(x.machines), percent = by, waits_for = short }
   end)
   out.outs = {}
-  for i, o in ipairs(b.outs) do out.outs[i] = { x = o.x, y = o.y, running = SIDE[o.dir], got = o.got or {} } end
+  for i, o in ipairs(b.outs) do
+    local list, sides = per(o, "o" .. i)
+    out.outs[i] = { n = i, x = o.x, y = o.y, running = SIDE[o.dir], rates = list, sides = o.name and sides }
+  end
+  for i, c in ipairs(b.sinks) do
+    out.outs[#out.outs + 1] = { n = #b.outs + i, x = c.x, y = c.y, chest = true, rates = (per(c, "c" .. i)) }
+  end
   out.notes = {}
   for _, n in pairs(b.notes) do out.notes[#out.notes + 1] = n end
   if (b.grids or 0) > 1 then out.notes[#out.notes + 1] = "its poles make " .. b.grids .. " separate grids; all got power here" end

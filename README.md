@@ -95,7 +95,7 @@ versions. Import a blueprint or a book you hold, or edit a design by hand in the
 at once and is switched off. The serf builds from it: it picks a design by name, tags, notes and folder (one from Main bus or City blocks only for such a base) and builds it exactly as drawn, before any block of its own. It never changes yours; what it suggests on your request goes into Suggestions, which it leaves alone until you move it. Designs with rails are for you to place.
 
 **Test a design** (the Test button, in the library or while drawing): a copy runs for real on hidden ground, fed through its
-belts, chests and pipes. It shows what comes out per minute, which machines wait and for what, and what has no power
+belts, chests and pipes. It shows what comes out per minute, which machines wait and for what, what has no power, and the rate of every way in and out
 (`scripts/bench.lua`). The serf does the same with the layouts it draws, before it builds them. Say "show me first", or pick that
 when you start a plan, and it puts the design into Proposals and asks: look at it in the sandbox, change it by hand, and it
 builds what you saved.

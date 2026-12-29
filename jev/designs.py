@@ -300,6 +300,12 @@ def test_words(r: dict) -> str:
             out.append(f"{f['fluid']} came in at {at(f)}" + ("" if f.get("connected") else ", straight into the machine: no pipe joins it") + ".")
     gives = [f"{g['name']} {g['per_min']:g}/min" + (f" (its machines could do {g['most']:g})" if g.get("most") else "") for g in lst(r.get("gives"))]
     out.append("Came out: " + (", ".join(gives) or "nothing") + ".")
+    if len(lst(r.get("outs"))) > 1:
+        for o in lst(r["outs"]):
+            side = lst(o.get("sides"))
+            what = ", ".join(f"{x['name']} {x['per_min']:g}/min" for x in lst(o.get("rates"))) or "nothing"
+            out.append(f"- out {o['n']} ({'chest' if o.get('chest') else 'belt running ' + str(o.get('running'))} at {at(o)}): {what}"
+                       + (f" (left side {side[0]:g}, right side {side[1]:g})" if len(side) == 2 and any(side) else "") + ".")
     out.append("Went in: " + (", ".join(f"{g['name']} {g['per_min']:g}/min" for g in lst(r.get("brings"))) or "nothing") + ".")
     for m in lst(r.get("machines"))[:12]:
         pc = m.get("percent") or {}

@@ -32,11 +32,21 @@ local function icon(name)
 end
 local function num(n) return ("%.10g"):format(n >= 100 and math.floor(n + 0.5) or math.floor(n * 10 + 0.5) / 10) end
 
+-- One way in or out: what goes through it, and how it's spread over the belt's two sides.
+function view.port(o)
+  local l = {}
+  for i, x in ipairs(o.rates or {}) do if i <= 4 then l[#l + 1] = icon(x.name) .. " " .. num(x.per_min) .. "/min" end end
+  if #l == 0 then return "nothing" end
+  local s = o.sides
+  return table.concat(l, "  ") .. (s and s[1] + s[2] > 0 and ("  [color=0.7,0.7,0.7](left " .. num(s[1]) .. ", right " .. num(s[2]) .. ")[/color]") or "")
+end
+
 -- What a test found, as lines (the window's; the app writes its own from the same report).
 function view.lines(r)
   local out = {}
   if not r.seconds then return { "Check what each belt or chest brings, then start." } end
   out[1] = (r.running and "Running" or "Stopped after") .. " " .. r.seconds .. " s" .. (r.running and (r.steady and ", steady" or ", still settling") or "")
+    .. (r.draining and (". Running empty: " .. r.draining .. " items left on its belts") or (r.stuck or 0) > 0 and (". " .. r.stuck .. " items didn't come out") or "")
   local function rates(list, most)
     local l = {}
     for _, x in ipairs(list) do
@@ -46,6 +56,9 @@ function view.lines(r)
   end
   out[#out + 1] = "[font=default-bold]Comes out:[/font] " .. rates(r.gives, true)
   out[#out + 1] = "[font=default-bold]Goes in:[/font] " .. rates(r.brings)
+  if #(r.outs or {}) > 1 then
+    for _, o in ipairs(r.outs) do out[#out + 1] = "   Out " .. o.n .. "  " .. (o.chest and "chest" or ARROW[o.running] or "") .. "  " .. view.port(o) end
+  end
   for i, m in ipairs(r.machines) do
     if i > 8 then break end
     local why, most = nil, 0
@@ -70,12 +83,31 @@ local function labels(p, b, on)
   end
   for i, w in ipairs(b.ins) do put("In " .. i, w.x, w.y, { 0.4, 1, 0.4 }) end
   for i, o in ipairs(b.outs) do put("Out " .. i, o.x, o.y, { 1, 0.8, 0.3 }) end
+  for i, c in ipairs(b.sinks) do put("Out " .. #b.outs + i, c.x, c.y, { 1, 0.8, 0.3 }) end
+end
+
+-- The labels on the ground say what goes through there too.
+local function relabel(b, r)
+  local k = 0
+  for _, list in ipairs { { "In ", r.ins }, { "Out ", r.outs or {} } } do
+    for i, o in ipairs(list[2]) do
+      k = k + 1
+      local m, sum = b.marks and b.marks[k], 0
+      for _, x in ipairs(o.rates or {}) do sum = sum + x.per_min end
+      if m and m.valid then m.text = list[1] .. i .. (r.seconds and "  " .. num(sum) .. "/min" or "") end
+    end
+  end
 end
 
 local function draw_results(p, b)
   local f = window(p)
   if not f then return end
   local r = bench.report(b)
+  relabel(b, r)
+  for i, w in ipairs(r.ins) do
+    local l = f.ins and f.ins.grid["rate" .. i]
+    if l then l.caption = r.seconds and view.port(w) or "" end
+  end
   local box = f.results
   box.clear()
   for _, line in ipairs(view.lines(r)) do
@@ -84,6 +116,7 @@ local function draw_results(p, b)
     l.style.maximal_width = 430
   end
   f.acts.go.caption = r.running and "Stop" or (r.seconds and "Run again" or "Start")
+  f.acts.wipe.enabled = r.seconds ~= nil
 end
 
 local function draw(p, b)
@@ -101,7 +134,7 @@ local function draw(p, b)
     f.add { type = "label", caption = "What comes in (a belt's left and right side):" }
     local pane = f.add { type = "scroll-pane", name = "ins", horizontal_scroll_policy = "never" }
     pane.style.maximal_height = 220
-    local g = pane.add { type = "table", name = "grid", column_count = 4 }
+    local g = pane.add { type = "table", name = "grid", column_count = 5 }
     for i, w in ipairs(bench.report(b).ins) do
       g.add { type = "label", caption = "In " .. i .. "  " .. (w.chest and "chest" or ARROW[w.running] or "") .. (w.guess and "  [color=1,0.8,0.3](a guess)[/color]" or "") }
       for k = 1, 2 do
@@ -109,13 +142,16 @@ local function draw(p, b)
           tooltip = w.chest and "What the chest holds" or (k == 1 and "Left side of the belt" or "Right side of the belt") }
       end
       g.add { type = "button", caption = "Look", tags = { serf_bench = "look", x = w.x, y = w.y } }.style.minimal_width = 50
+      g.add { type = "label", name = "rate" .. i, caption = "" }
     end
   end
   for _, x in ipairs(b.pipes) do
     if x.way == "in" then f.add { type = "label", caption = icon(x.fluid) .. " comes in by itself" .. (x.seg and "" or ", straight into the machine") } end
   end
   local acts = f.add { type = "flow", name = "acts", direction = "horizontal" }
-  acts.add { type = "button", name = "go", caption = "Start", tags = { serf_bench = "go" } }
+  acts.add { type = "button", name = "go", caption = "Start", tags = { serf_bench = "go" },
+    tooltip = "Stop: nothing more comes in, and what's in it runs out. The results stay" }
+  acts.add { type = "button", name = "wipe", caption = "Empty it", tags = { serf_bench = "wipe" }, tooltip = "Stops, and takes everything out of it at once" }
   acts.add { type = "button", caption = "Back", tags = { serf_bench = "back" }, tooltip = "Ends the test" }
   f.add { type = "flow", name = "results", direction = "vertical" }
   local l = f.add { type = "label", caption = "[color=0.7,0.7,0.7]A copy, in real time. Nothing it makes or uses is real.[/color]" }
@@ -125,8 +161,9 @@ local function draw(p, b)
 end
 
 -- from: "library" or "sandbox"
-function view.open(p, str, name, from)
-  local b = bench.load(key_of(p), str, name, p.physical_surface, p.force)
+-- land: the ground it stands on (sandbox.land)
+function view.open(p, str, name, from, land)
+  local b = bench.load(key_of(p), str, name, p.physical_surface, p.force, land)
   storage.bench_views = storage.bench_views or {}
   local old = storage.bench_views[p.index]
   storage.bench_views[p.index] = { from = from, location = old and old.location }
@@ -155,6 +192,10 @@ function ACTS.go(p, b)
     bench.start(b)
     labels(p, b, true)
   end
+  draw_results(p, b)
+end
+function ACTS.wipe(p, b)
+  bench.wipe(b)
   draw_results(p, b)
 end
 function ACTS.look(p, b, t)
@@ -197,7 +238,10 @@ function view.tick()
       else
         local at = p.position
         p.force.chart(b.surface, { { at.x - 96, at.y - 64 }, { at.x + 96, at.y + 64 } })
-        if b.started and not b.stopped then safely(p, draw_results, p, b) end
+        if b.started and (not b.stopped or b.draining or v.was) then
+          v.was = not b.stopped or b.draining  -- (once more after the last item)
+          safely(p, draw_results, p, b)
+        end
       end
     end
   end

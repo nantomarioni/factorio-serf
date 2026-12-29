@@ -29,11 +29,12 @@ script.on_init(agents.init)
 script.on_configuration_changed(agents.init)
 
 -- Bump when agents.init gains new storage keys; checked from storage so it stays multiplayer-deterministic.
-local SCHEMA = 3
+local SCHEMA = 4
 
 script.on_event(defines.events.on_tick, function()
   if storage.schema ~= SCHEMA then
     agents.init()
+    storage.benches = nil  -- (a test from an older version: its window closes)
     storage.schema = SCHEMA
   end
   link.udp_tick()
@@ -483,15 +484,15 @@ local function layout_of(req)
   if not s then error("no planet " .. tostring(req.surface)) end
   if req.id then
     local d = library.api_get(req)
-    return d.string, {}, d.name, s
+    return d.string, {}, d.name, s, d.land
   end
   if type(req.entities) ~= "table" or #req.entities == 0 then error("no pieces in that layout") end
   local str, bad = sandbox.from_entities(req.entities, jobs.pair_undergrounds(req.entities), game.forces.player, s, req.name)
   return str, bad, req.name or "layout", s
 end
 API.bench_start = function(req)
-  local str, bad, name, s = layout_of(req)
-  local b = bench.load(tostring(req.agent), str, name, s, game.forces.player)
+  local str, bad, name, s, land = layout_of(req)
+  local b = bench.load(tostring(req.agent), str, name, s, game.forces.player, land)
   for i, items in pairs(req.items or {}) do for k = 1, 2 do bench.bring(b, tonumber(i), k, items[k] or nil) end end
   if req.entities then bench.place(b, req.entities, bad) end
   b.most = 60 * math.min(600, tonumber(req.seconds) or 180)
@@ -1171,7 +1172,13 @@ script.on_event(defines.events.on_gui_elem_changed, function(e)
   benchview.on_elem(e)
 end)
 ask.show_design = library.show
-script.on_event(defines.events.on_player_selected_area, pick.on_selected)
+script.on_event(defines.events.on_player_selected_area, function(e)
+  pick.on_selected(e)
+  library.on_brush(e)
+end)
+for _, ev in pairs { "on_player_alt_selected_area", "on_player_reverse_selected_area" } do
+  script.on_event(defines.events[ev], function(e) library.on_brush(e, true) end)
+end
 
 commands.add_command("serf", "Bring in an AI helper: /serf add [name], /serf remove [name], /serf learn [name], /serf list", function(cmd)
   local p = cmd.player_index and game.get_player(cmd.player_index)

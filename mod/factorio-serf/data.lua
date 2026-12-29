@@ -69,6 +69,18 @@ data:extend {
     select = { border_color = { 1, 0.7, 0.2 }, cursor_box_type = "copy", mode = { "nothing" } },
     alt_select = { border_color = { 1, 0.7, 0.2 }, cursor_box_type = "copy", mode = { "nothing" } },
   },
+  {
+    type = "selection-tool",
+    name = "factorio-serf-brush",
+    icon = "__base__/graphics/icons/signal/signal-map-marker.png",
+    icon_size = 64,
+    flags = { "only-in-cursor", "spawnable", "not-stackable" },
+    hidden = true,
+    stack_size = 1,
+    select = { border_color = { 0.4, 1, 0.4 }, cursor_box_type = "copy", mode = { "nothing" } },
+    alt_select = { border_color = { 1, 0.3, 0.2 }, cursor_box_type = "not-allowed", mode = { "nothing" } },
+    reverse_select = { border_color = { 1, 0.3, 0.2 }, cursor_box_type = "not-allowed", mode = { "nothing" } },
+  },
   -- The chat window: questions about the player's own game (scripts/chat.lua)
   {
     type = "custom-input",
