@@ -365,7 +365,7 @@ local function draw_folders(f, ui)
   for _, x in ipairs(names) do
     local depth, last = select(2, x:gsub(" / ", "")), x:match("([^/]+)$")
     local b = button(box, string.rep("    ", depth) .. trim(last) .. "  (" .. #library.find(x) .. ")", "folder", nil, { folder = x })
-    b.style = "intobox_item"
+    b.style = "list_box_item"
     b.style.horizontally_stretchable = true
     b.toggled = x == ui.folder
   end
@@ -383,7 +383,7 @@ local function draw_list(f, ui)
   for _, d in ipairs(found) do
     local b = button(box, plain(d.name) .. "   [color=0.6,0.6,0.6]" .. d.w .. "x" .. d.h .. "[/color]", "pick",
       plain(d.folder .. (#d.tags > 0 and "\n#" .. table.concat(d.tags, " #") or "")), { id = d.id })
-    b.style = "intobox_item"
+    b.style = "list_box_item"
     b.style.horizontally_stretchable = true
     b.toggled = d.id == ui.sel
   end

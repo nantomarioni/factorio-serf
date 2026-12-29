@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.12.1
+Date: 2026-12-29
+  Bugfixes:
+    - Serf's blueprints: the window failed with "Unknown style" as soon as the library had a design in it.
+---------------------------------------------------------------------------------------------------
 Version: 0.12.0
 Date: 2026-12-29
   Features:

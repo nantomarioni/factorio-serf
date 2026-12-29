@@ -3120,6 +3120,15 @@ def test_layout_of_steps():
     check("layout of steps: no tile twice", len({(e["x"], e["y"]) for e in ents}) == len(ents))
 
 
+def test_window_styles():
+    """A style the game doesn't have breaks a window only once it's drawn, and the game's error names no file."""
+    import re
+    known = {"draggable_space_header", "frame_action_button", "frame_title", "list_box_item"}  # (in the game's core styles)
+    used = {(p.name, s) for p in (Path(__file__).parent.parent / "mod/factorio-serf/scripts").glob("*.lua")
+            for s in re.findall(r'\bstyle = "([^"]+)"', p.read_text())}
+    check("windows: only styles the game has", used and not {u for u in used if u[1] not in known}, used)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
